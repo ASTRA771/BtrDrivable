@@ -1,0 +1,167 @@
+﻿{
+  "62b7a200b7c0f1e2a3d41002": {
+    "QuestName": "Tin Can - 2",
+    "_id": "62b7a200b7c0f1e2a3d41002",
+    "acceptPlayerMessage": "62b7a200b7c0f1e2a3d41002 acceptPlayerMessage",
+    "acceptanceAndFinishingSource": "eft",
+    "arenaLocations": [],
+    "canShowNotificationsInGame": true,
+    "changeQuestMessageText": "62b7a200b7c0f1e2a3d41002 changeQuestMessageText",
+    "completePlayerMessage": "62b7a200b7c0f1e2a3d41002 completePlayerMessage",
+    "conditions": {
+      "AvailableForStart": [
+        {
+          "compareMethod": ">=",
+          "conditionType": "Level",
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42011",
+          "index": 0,
+          "parentId": "",
+          "value": 14,
+          "visibilityConditions": []
+        },
+        {
+          "availableAfter": 0,
+          "conditionType": "Quest",
+          "dispersion": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42012",
+          "index": 1,
+          "parentId": "",
+          "status": [
+            4
+          ],
+          "target": "62b7a200b7c0f1e2a3d41001",
+          "visibilityConditions": []
+        }
+      ],
+      "AvailableForFinish": [
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42111",
+          "index": 0,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": true,
+          "parentId": "",
+          "target": [
+            "5d0379a886f77420407aa271"
+          ],
+          "value": 10,
+          "visibilityConditions": []
+        },
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42112",
+          "index": 1,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": false,
+          "parentId": "",
+          "target": [
+            "560d61e84bdc2da74d8b4571",
+            "5887431f2459777e1612938f",
+            "59e77a2386f7742ee578960a",
+            "5e023cf8186a883be655e54f",
+            "5e023d34e8a400319a28ed44",
+            "5e023d48186a883be655e551",
+            "64b8f7968532cf95ee0a0dbf",
+            "64b8f7b5389d7ffd620ccba2",
+            "64b8f7c241772715af0f9c3d"
+          ],
+          "value": 500,
+          "visibilityConditions": []
+        }
+      ],
+      "Fail": []
+    },
+    "declinePlayerMessage": "62b7a200b7c0f1e2a3d41002 declinePlayerMessage",
+    "description": "62b7a200b7c0f1e2a3d41002 description",
+    "failMessageText": "62b7a200b7c0f1e2a3d41002 failMessageText",
+    "gameModes": [],
+    "image": "/files/quest/icon/BtrTinCan_Quest.png",
+    "instantComplete": false,
+    "isKey": false,
+    "location": "any",
+    "name": "62b7a200b7c0f1e2a3d41002 name",
+    "note": "62b7a200b7c0f1e2a3d41002 note",
+    "progressSource": "eft",
+    "rankingModes": [],
+    "restartable": false,
+    "rewards": {
+      "Fail": [],
+      "Started": [],
+      "Success": [
+        {
+          "availableInGameEditions": [],
+          "gameMode": [
+            "regular",
+            "pve"
+          ],
+          "id": "62b7a200b7c0f1e2a3d43011",
+          "isHidden": false,
+          "items": [
+            {
+              "_id": "62b7a100b7c0f1e2a3d40101",
+              "_tpl": "62b7a100b7c0f1e2a3d40001",
+              "upd": {
+                "UnlimitedCount": true,
+                "StackObjectsCount": 999999,
+                "BuyRestrictionMax": 5,
+                "BuyRestrictionCurrent": 0
+              }
+            }
+          ],
+          "loyaltyLevel": 3,
+          "target": "62b7a100b7c0f1e2a3d40101",
+          "traderId": "54cb50c76803fa8b248b4571",
+          "type": "AssortmentUnlock",
+          "unknown": false
+        },
+        {
+          "availableInGameEditions": [],
+          "gameMode": [
+            "regular",
+            "pve"
+          ],
+          "id": "62b7a200b7c0f1e2a3d43012",
+          "isHidden": false,
+          "items": [
+            {
+              "_id": "62b7a100b7c0f1e2a3d40102",
+              "_tpl": "62b7a100b7c0f1e2a3d40003",
+              "upd": {
+                "UnlimitedCount": true,
+                "StackObjectsCount": 999999,
+                "BuyRestrictionMax": 5,
+                "BuyRestrictionCurrent": 0
+              }
+            }
+          ],
+          "loyaltyLevel": 4,
+          "target": "62b7a100b7c0f1e2a3d40102",
+          "traderId": "54cb50c76803fa8b248b4571",
+          "type": "AssortmentUnlock",
+          "unknown": false
+        }
+      ]
+    },
+    "secretQuest": false,
+    "side": "Pmc",
+    "startedMessageText": "62b7a200b7c0f1e2a3d41002 startedMessageText",
+    "status": 0,
+    "successMessageText": "62b7a200b7c0f1e2a3d41002 successMessageText",
+    "traderId": "54cb50c76803fa8b248b4571",
+    "type": "Completion"
+  }
+}
