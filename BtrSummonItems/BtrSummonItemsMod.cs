@@ -6,7 +6,9 @@ using SPTarkov.DI.Annotations;
 using SPTarkov.Server.Core.DI;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Common.Tables;
+using SPTarkov.Server.Core.Models.Spt.Config;
 using SPTarkov.Server.Core.Models.Spt.Tables;
+using SPTarkov.Server.Core.Services.Items;
 using WTTServerCommonLib;
 namespace BtrSummonItems;
 
@@ -16,7 +18,7 @@ public record ModMetadata : SPTarkov.Server.Core.Models.Spt.Mod.IModMetadata
     public string Name { get; init; } = "BTR Summon Items";
     public string Author { get; init; } = "BtrDrivable";
     public List<string>? Contributors { get; init; }
-    public SemanticVersioning.Version Version { get; init; } = new("1.0.0", false);
+    public SemanticVersioning.Version Version { get; init; } = new("1.0.1", false);
     public SemanticVersioning.Range SptVersion { get; init; } = new("~4.1.6", false);
     public List<string>? Incompatibilities { get; init; }
     public Dictionary<string, SemanticVersioning.Range>? ModDependencies { get; init; } = new()
@@ -29,8 +31,15 @@ public record ModMetadata : SPTarkov.Server.Core.Models.Spt.Mod.IModMetadata
 }
 
 [Injectable(TypePriority = OnLoadOrder.Preload + 5000)]
-public class BtrSummonItemsMod(WTTServerCommonLib.WTTServerCommonLib wttCommon, ISptLogger<BtrSummonItemsMod> logger, TradersTable tradersTable) : IOnLoad
+public class BtrSummonItemsMod(WTTServerCommonLib.WTTServerCommonLib wttCommon, ISptLogger<BtrSummonItemsMod> logger, TradersTable tradersTable, ItemConfig itemConfig, PmcConfig pmcConfig, ItemFilterService itemFilterService) : IOnLoad
 {
+    private static readonly string[] BtrSignalItemIds =
+    {
+        "62b7a100b7c0f1e2a3d40001",
+        "62b7a100b7c0f1e2a3d40002",
+        "62b7a100b7c0f1e2a3d40003"
+    };
+
     public async Task OnLoadAsync(CancellationToken cancellationToken)
     {
         try
@@ -38,6 +47,7 @@ public class BtrSummonItemsMod(WTTServerCommonLib.WTTServerCommonLib wttCommon, 
             Assembly assembly = Assembly.GetExecutingAssembly();
             await wttCommon.CustomItemServiceExtended.CreateCustomItems(assembly, null);
             await wttCommon.CustomQuestService.CreateCustomQuests(assembly, null);
+            ApplySpawnBlacklists();
             LinkBtrOffersToQuest();
             logger.Info("[BtrSummonItems] custom BTR summon items and Reserve BTR quests registered", null);
         }
@@ -45,6 +55,49 @@ public class BtrSummonItemsMod(WTTServerCommonLib.WTTServerCommonLib wttCommon, 
         {
             logger.Error("[BtrSummonItems] failed to register items/quests: " + e, e);
         }
+    }
+
+    private void ApplySpawnBlacklists()
+    {
+        try
+        {
+            var ids = new List<MongoId>();
+            foreach (var raw in BtrSignalItemIds) ids.Add((MongoId)raw);
+
+            if (itemConfig?.LootableItemBlacklist != null)
+            {
+                foreach (var id in ids) itemConfig.LootableItemBlacklist.Add(id);
+            }
+            try
+            {
+                itemFilterService?.AddItemToLootableBlacklistCache(ids);
+            }
+            catch { }
+
+            if (pmcConfig?.GlobalLootBlacklist != null)
+            {
+                foreach (var id in ids)
+                {
+                    if (!pmcConfig.GlobalLootBlacklist.Contains(id)) pmcConfig.GlobalLootBlacklist.Add(id);
+                }
+            }
+            AddSlotBlacklist(pmcConfig?.BackpackLoot, ids);
+            AddSlotBlacklist(pmcConfig?.PocketLoot, ids);
+            AddSlotBlacklist(pmcConfig?.VestLoot, ids);
+
+            logger.Info($"[BtrSummonItems] blacklisted {ids.Count} BTR signal items from bot and map loot", null);
+        }
+        catch (Exception e)
+        {
+            logger.Error("[BtrSummonItems] failed to apply spawn blacklists: " + e, e);
+        }
+    }
+
+    private static void AddSlotBlacklist(SlotLootSettings? settings, List<MongoId> ids)
+    {
+        if (settings == null) return;
+        settings.Blacklist ??= new HashSet<MongoId>();
+        foreach (var id in ids) settings.Blacklist.Add(id);
     }
 
     private void LinkBtrOffersToQuest()

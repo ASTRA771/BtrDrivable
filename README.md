@@ -1,4 +1,4 @@
-# BTR Drivable v1.0.0
+# BTR Drivable v1.0.1
 
 适用于 SPT 4.1.6 / EFT 0.16.9.5.40743 的 BTR-82A 可驾驶载具 Mod。模型、音效与基础动画全部使用游戏本体自带资源，不依赖其它载具 Mod。
 
@@ -39,7 +39,7 @@
 
 ## English
 
-BTR Drivable v1.0.0 adds a drivable BTR-82A to SPT 4.1.6 / EFT 0.16.9.5.40743. All models, sounds and base animations come from the base game; no other vehicle mod is required.
+BTR Drivable v1.0.1 adds a drivable BTR-82A to SPT 4.1.6 / EFT 0.16.9.5.40743. All models, sounds and base animations come from the base game; no other vehicle mod is required.
 
 ### Features
 - **Drivable BTR-82A**: delivered via BTR airdrop signal items; press F near the side door to enter or exit.

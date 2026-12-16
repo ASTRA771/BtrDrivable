@@ -1,4 +1,4 @@
-﻿{
+{
   "62b7a100b7c0f1e2a3d40001": {
     "itemTplToClone": "62178c4d4ecf221597654e3d",
     "parentId": "5447bedf4bdc2d87278b4568",
@@ -50,7 +50,10 @@
         "shortName": "BTR Signal Stick",
         "description": "A modified RSP-30 reactive signal cartridge (red) issued to BTR-82A crews for liaison with aviation support units. Once launched into the sky, aviation support dispatches an Il-76 transport aircraft toward the signal and selects a flat, open, unobstructed area nearby for the airdrop operation."
       }
-    }
+    },
+    "addtoBots": false,
+    "addtoStaticLootContainers": false,
+    "addtoStaticAmmo": false
   },
   "62b7a100b7c0f1e2a3d40002": {
     "itemTplToClone": "624c09cfbc2e27219346d955",
@@ -74,7 +77,10 @@
         "shortName": "Signal flare (Red)",
         "description": "A red signal flare loaded in the RSP-30 BTR-82A liaison signal stick."
       }
-    }
+    },
+    "addtoBots": false,
+    "addtoStaticLootContainers": false,
+    "addtoStaticAmmo": false
   },
   "62b7a100b7c0f1e2a3d40003": {
     "itemTplToClone": "62389ba9a63f32501b1b4451",
@@ -117,6 +123,9 @@
         "shortName": "BTR Flare",
         "description": "A 26x75mm red signal cartridge for the SP-81 flare gun, issued to BTR-82A crews for liaison with aviation support units. Once launched into the sky, aviation support dispatches an Il-76 transport aircraft toward the signal and selects a flat, open, unobstructed area nearby for the airdrop operation."
       }
-    }
+    },
+    "addtoBots": false,
+    "addtoStaticLootContainers": false,
+    "addtoStaticAmmo": false
   }
 }
