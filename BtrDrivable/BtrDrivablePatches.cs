@@ -134,7 +134,7 @@ namespace BtrDrivable
                 state.Actions.Add(new InteractionAction
                 {
                     Name = "Btr/Interaction/GoIn",
-                    Disabled = !vehicle.IsParked,
+                    Disabled = !vehicle.IsParked || vehicle.IsDestroyed,
                     Action = delegate { vehicle.BeginEnter(player); }
                 });
                 __result = state;
@@ -156,16 +156,90 @@ namespace BtrDrivable
             }
             catch { return false; }
         }
+
+        internal static bool IsProtectedPassenger(Player p)
+        {
+            try
+            {
+                if (p == null) return false;
+                if (IsSeated(p)) return true;
+                var mgr = BtrDrivableManager.Active;
+                var v = mgr != null ? mgr.Vehicle : null;
+                return v != null && v.IsBoardedCompanion(p);
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsOwnBtrWeapon(Item item)
+        {
+            try
+            {
+                if (item == null) return false;
+                var mgr = BtrDrivableManager.Active;
+                var v = mgr != null ? mgr.Vehicle : null;
+                return v != null && v.IsOwnBtrWeapon(item);
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsOwnBtrWeaponHit(Player p, DamageInfo damageInfo)
+        {
+            if (p == null || !p.IsYourPlayer) return false;
+            return IsOwnBtrWeapon(damageInfo.Weapon);
+        }
     }
 
     [HarmonyPatch(typeof(Player), nameof(Player.ApplyShot))]
     internal static class BtrSeatApplyShotPatch
     {
-        private static bool Prefix(Player __instance, ref PlayerHitInfo __result)
+        private static bool Prefix(Player __instance, DamageInfo damageInfo, ref PlayerHitInfo __result)
         {
-            if (!BtrSeatGuard.IsSeated(__instance)) return true;
+            if (BtrSeatGuard.IsOwnBtrWeaponHit(__instance, damageInfo))
+            {
+                __result = null;
+                return false;
+            }
+            if (!BtrSeatGuard.IsProtectedPassenger(__instance)) return true;
+            try
+            {
+                if (BtrSeatGuard.IsSeated(__instance) && (damageInfo.DamageType == EDamageType.Landmine ||
+                    damageInfo.DamageType == EDamageType.Explosion ||
+                    damageInfo.DamageType == EDamageType.ThermobaricExplosion))
+                {
+                    var mgr = BtrDrivableManager.Active;
+                    var vehicle = mgr != null ? mgr.Vehicle : null;
+                    if (vehicle != null) vehicle.OnSeatedExplosionDamage(damageInfo.Damage);
+                }
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("seat-explosion-shot", e); }
             __result = null;
             return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(Player), nameof(Player.ApplyExplosionDamageToArmor))]
+    internal static class BtrSeatApplyExplosionArmorPatch
+    {
+        private static bool Prefix(Player __instance)
+        {
+            return !BtrSeatGuard.IsProtectedPassenger(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(ExplosionSharedMethods), nameof(ExplosionSharedMethods.Explosion))]
+    internal static class BtrHullExplosionPatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(IExplosiveItem grenadeItem, Vector3 explosionPosition, string playerProfileIDWhoThrew)
+        {
+            try
+            {
+                if (grenadeItem == null) return;
+                var mgr = BtrDrivableManager.Active;
+                var vehicle = mgr != null ? mgr.Vehicle : null;
+                if (vehicle != null) vehicle.OnWorldExplosion(explosionPosition, grenadeItem, playerProfileIDWhoThrew);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("hull-explosion", e); }
         }
     }
 
@@ -174,16 +248,17 @@ namespace BtrDrivable
     {
         private static bool Prefix(Player __instance)
         {
-            return !BtrSeatGuard.IsSeated(__instance);
+            return !BtrSeatGuard.IsProtectedPassenger(__instance);
         }
     }
 
     [HarmonyPatch(typeof(Player), nameof(Player.ApplyDamageInfo))]
     internal static class BtrSeatApplyDamageInfoPatch
     {
-        private static bool Prefix(Player __instance)
+        private static bool Prefix(Player __instance, DamageInfo damageInfo)
         {
-            return !BtrSeatGuard.IsSeated(__instance);
+            if (BtrSeatGuard.IsOwnBtrWeaponHit(__instance, damageInfo)) return false;
+            return !BtrSeatGuard.IsProtectedPassenger(__instance);
         }
     }
 
@@ -192,7 +267,7 @@ namespace BtrDrivable
     {
         private static bool Prefix(Player __instance)
         {
-            return !BtrSeatGuard.IsSeated(__instance);
+            return !BtrSeatGuard.IsProtectedPassenger(__instance);
         }
     }
 
@@ -201,8 +276,26 @@ namespace BtrDrivable
     {
         private static bool Prefix(ActiveHealthController __instance)
         {
-            try { return __instance == null || !BtrSeatGuard.IsSeated(__instance.Player); }
+            try { return __instance == null || !BtrSeatGuard.IsProtectedPassenger(__instance.Player); }
             catch { return true; }
+        }
+    }
+
+    [HarmonyPatch(typeof(BallisticCollider), nameof(BallisticCollider.ApplyHit))]
+    internal static class BtrHullBallisticPatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(BallisticCollider __instance, DamageInfo damageInfo)
+        {
+            try
+            {
+                if (__instance == null || damageInfo.Damage <= 0f) return;
+                var vehicle = __instance.GetComponentInParent<DrivableBtr>();
+                if (vehicle == null) return;
+                if (vehicle.IsOwnBtrWeapon(damageInfo.Weapon)) return;
+                vehicle.ApplyBallisticDamage(damageInfo.Damage, damageInfo.PenetrationPower);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("hull-ballistic", e); }
         }
     }
 

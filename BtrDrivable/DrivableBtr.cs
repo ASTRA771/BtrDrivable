@@ -14,9 +14,11 @@ using EFT.Ballistics;
 using EFT.CameraControl;
 using EFT.HealthSystem;
 using EFT.InventoryLogic;
+using EFT.RocketLauncher.Explosion;
 using EFT.Vehicle;
 using EFT.Vehicle.Vehicles;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace BtrDrivable
 {
@@ -38,11 +40,123 @@ namespace BtrDrivable
         private const float WheelSnapSpeed = 0.2f;
         private const float WheelSurfaceTimer = 0.3f;
         private const float GroundOffset = 0.02f;
+        private const float HullHalfWidth = 1.46f;
+        private const float HullHalfLength = 3.78f;
+        private const float HullCenterZ = 0.10f;
+        private const float HullCenterY = 1.93f;
+        private const float HullHalfHeight = 1.32f;
+        private const float HullCornerRadius = 0.50f;
+        private const float HullLowerCornerRadius = 0.44f;
+        private const float HullBottomY = HullCenterY - HullHalfHeight;
+        private const float HullTopY = HullCenterY + HullHalfHeight;
+        private const float HullMidTopY = 2.55f;
+        private const float HullTopHalfWidth = 1.12f;
+        private const float HullTopHalfLength = 3.58f;
+        private const float HullTopCornerRadius = 0.32f;
+        private const float TreeCapsuleRadiusScale = 0.55f;
+        private const float FrontSlopeRun = 1.50f;
+        private const float FrontSlopeRise = 0.90f;
+        private const float HullFrontSplitY = HullBottomY + FrontSlopeRise;
+        private const float FrontSlopeThickness = 0.55f;
+        private const float HullCoreHalfWidth = HullHalfWidth - HullCornerRadius;
+        private const float HullCoreHalfLength = HullHalfLength - HullCornerRadius;
+        private const float WalkableNormalY = 0.78f;
+        private const float GlancingMaxInto = 0.42f;        // sin(~25 deg): only shallow wall scrapes deflect
+        private const float CrashFeedbackMinSpeed = 5.0f;   // m/s (~18 km/h)
+        private const float CrashFeedbackMaxSpeed = 11.5f;  // m/s (~41 km/h)
+
+        private float MaxVehicleHealth => _cfg != null ? Mathf.Max(1f, _cfg.VehicleHealth.Value) : 1000f;
+        private float MaxFuelLiters => _cfg != null ? Mathf.Max(1f, _cfg.FuelCapacity.Value) : 300f;
+        private const float FuelPerResourceUnit = 3f;
+        private const float RefuelRateLitersPerSec = 25f;
+        private const float BtrArmorClass = 5;
+        private const float BtrArmorPenThreshold = BtrArmorClass * 10f; // class 5 resistance: only penetration above 50 can damage
+        private const float BallisticDamageScale = 0.35f;
+        private const float ExplosionDamageScale = 2.4f;
+        private const float RearFireHealthThreshold = 0.2f;
+        private const float RearFireMaxScale = 2.0f;
+        private const float DefaultAimZoom = 0.45f;
+        private const float ScopeCameraForwardOffset = 0.8f;
+        private const float ScopeCameraHeightAboveBarrel = 0.35f;
+        private const float DestroyedExplosionDelay = 20f;
+        private const float PostExplosionFireFadeDelay = 30f;
+        private const float PostExplosionFireFadeDuration = 10f;
+        private const float WreckSkinDarken = 0.78f;
+        // Base-game RShG-2 rocket launcher (EFT 0.16): rocket ammo patron_725 and launcher weapon.
+        private const string RocketAmmoTemplateId = "67446fdd752be02c220f27b3";
+        private const string RocketLauncherTemplateId = "676bf44c5539167c3603e869";
+        private const string FuelTankTemplateId = "5d1b36a186f7742523398433";
+        private const string JerrycanTemplateId = "5d1b371186f774253763a656";
+        private sealed class HullProbeRing
+        {
+            public float height;
+            public Vector2[] points;
+        }
+
+        private static readonly HullProbeRing[] HullRotationProbes = BuildHullRotationProbes();
+
+        private static HullProbeRing[] BuildHullRotationProbes()
+        {
+            float[] heights = { 0.85f, 1.75f, 2.65f };
+            var rings = new HullProbeRing[heights.Length];
+            for (int i = 0; i < heights.Length; i++)
+            {
+                float h = heights[i];
+                bool topBand = h >= HullMidTopY;
+                float halfWidth = topBand ? HullTopHalfWidth : HullHalfWidth;
+                float rearZ = HullCenterZ - (topBand ? HullTopHalfLength : HullHalfLength);
+                float frontZ = topBand ? HullCenterZ + HullTopHalfLength : HullFrontAtHeight(h);
+                float radius = topBand ? HullTopCornerRadius : HullCornerRadius;
+                rings[i] = new HullProbeRing
+                {
+                    height = h,
+                    points = BuildRoundedPerimeter(halfWidth, frontZ, rearZ, radius)
+                };
+            }
+            return rings;
+        }
+
+        private static float HullFrontAtHeight(float h)
+        {
+            float frontZ = HullCenterZ + HullHalfLength;
+            if (h >= HullFrontSplitY) return frontZ;
+            float t = Mathf.InverseLerp(HullBottomY, HullFrontSplitY, h);
+            return frontZ - FrontSlopeRun * (1f - t);
+        }
+
+        private static Vector2[] BuildRoundedPerimeter(float halfWidth, float frontZ, float rearZ, float radius)
+        {
+            float cz = (frontZ + rearZ) * 0.5f;
+            float halfLen = (frontZ - rearZ) * 0.5f;
+            radius = Mathf.Min(radius, Mathf.Min(halfWidth, halfLen) - 0.01f);
+            float cw = halfWidth - radius;
+            float cl = halfLen - radius;
+            float d = radius * 0.7071f;
+            return new[]
+            {
+                new Vector2(-cw, frontZ),
+                new Vector2(0f, frontZ),
+                new Vector2(cw, frontZ),
+                new Vector2(cw + d, cz + cl + d),
+                new Vector2(halfWidth, cz + cl),
+                new Vector2(halfWidth, cz),
+                new Vector2(halfWidth, cz - cl),
+                new Vector2(cw + d, cz - cl - d),
+                new Vector2(cw, rearZ),
+                new Vector2(0f, rearZ),
+                new Vector2(-cw, rearZ),
+                new Vector2(-cw - d, cz - cl - d),
+                new Vector2(-halfWidth, cz - cl),
+                new Vector2(-halfWidth, cz),
+                new Vector2(-halfWidth, cz + cl),
+                new Vector2(-cw - d, cz + cl + d)
+            };
+        }
 
         private const KeyCode ExitKey = KeyCode.F;
 
-        private const float TurretPitchMin = -30f;
-        private const float TurretPitchMax = 6f;
+        private const float DefaultTurretElevation = 30f;
+        private const float DefaultTurretDepression = 6f;
 
         private static readonly Vector3[] GroundPts =
         {
@@ -94,7 +208,11 @@ namespace BtrDrivable
 
         private Ammo _ammoMg, _ammoAgs;
         private Item _itemMgWeapon, _itemAgsWeapon;
+        private int _mgAmmo;
+        private int _agsAmmo;
         private IBallisticsCalculator _calculator;
+        private int _agsShotIndex;
+        private bool _agsSelected = true;
         private float _mgTimer, _agsTimer;
         private bool _weaponsReadyLogged;
 
@@ -117,6 +235,7 @@ namespace BtrDrivable
             public float traveled;
             public float maxDist;
             public float length;
+            public float thickness;
         }
         private sealed class GameMuzzleFlash
         {
@@ -146,11 +265,16 @@ namespace BtrDrivable
 
         private float _camYaw;
         private float _camPitch;
+        private bool _aiming;
+        private bool _scopeViewActive;
+        private bool _scopeFadeIn;
+        private float _scopeFade;
         private Vector3 _camPos;
         private bool _camPosInit;
         private float _zoom;
         private float _baseFov;
         private float _currentFov;
+        private float _nativeFov;
 
         private bool _useLookFallback;
         private bool _mouseAxisBroken;
@@ -168,6 +292,80 @@ namespace BtrDrivable
         private float _lastImpactTime = -10f;
         private bool _airborne;
         private AudioSource _crashSource;
+        private AudioClip[] _crashClips;
+        private bool _crashSoundLogged;
+        private float _health = 1000f;
+        private float _fuel = 300f;
+        private bool _destroyed;
+        private bool _refuelActive;
+        private bool _fuelEmptyLogged;
+        private Transform _rearFireRoot;
+        private Light _rearFireLight;
+        private AudioSource _burnSource;
+        private bool _rearFireActive;
+        private float _lastExplosionDamageTime = -10f;
+        private static RocketSettings _rocketExplosionPrefabSettings;
+        private static AssetBundle _rocketExplosionBundle;
+        private static bool _rocketExplosionSettingsTried;
+        private Item _rocketExplosionAmmoItem;
+        private Item _rocketExplosionWeaponItem;
+        private ExplosionModel _activeRocketExplosion;
+        private RocketSoundPlayer _activeRocketSound;
+        private float _destroyedAtTime = -1f;
+        private bool _destroyedExplosionTriggered;
+        private float _destroyedExplosionAtTime = -1f;
+        private bool _rearFireFadeLogged;
+        private bool _wreckSkinApplied;
+        private readonly List<Material> _wreckClonedMaterials = new List<Material>();
+        private readonly List<Texture2D> _wreckClonedTextures = new List<Texture2D>();
+
+        private sealed class PitCompanionState
+        {
+            public object Follower;
+            public BotOwner Bot;
+            public Player Player;
+            public bool Boarded;
+            public bool Entering;
+            public bool Exiting;
+            public bool CancelEnter;
+            public Coroutine Routine;
+            public int Slot = -1;
+            public int ApproachIndex;
+            public float NextOrderAt;
+            public float StartedAt;
+            public Vector3 LastTarget;
+            public Transform SeatAnchor;
+            public IHealthController ProtectedHc;
+            public float SavedDamageCoeff;
+            public bool HasProtection;
+            public readonly List<Renderer> HiddenRenderers = new List<Renderer>();
+            public readonly List<Collider> DisabledColliders = new List<Collider>();
+        }
+
+        private static readonly Vector3[] CompanionSeatLocal =
+        {
+            new Vector3(-0.55f, 1.65f, -0.25f), new Vector3(0.55f, 1.65f, -0.25f),
+            new Vector3(-0.55f, 1.65f, -1.15f), new Vector3(0.55f, 1.65f, -1.15f),
+            new Vector3(-0.55f, 1.65f, -2.05f), new Vector3(0.55f, 1.65f, -2.05f),
+            new Vector3(0f, 1.65f, -2.75f), new Vector3(0f, 1.65f, -1.65f)
+        };
+        private const float CompanionBoardDistance = 4.0f;
+        private readonly List<PitCompanionState> _pitCompanions = new List<PitCompanionState>();
+        private readonly List<Renderer> _companionRendererBuf = new List<Renderer>(64);
+        private Transform _companionSeatRoot;
+        private Transform[] _companionSeats;
+        private float _nextPitScanAt;
+        private bool _pitDoorOpened;
+        private int _pitApproachCounter;
+        private int _pitExitingCount;
+        private bool _pitExitInProgress;
+
+        private bool _hardcoreLast = true;
+        private float _maxHealthLast = 1000f;
+        private float _maxFuelLast = 300f;
+        private int _agsMaxLast = 50;
+        private int _mgMaxLast = 500;
+        private IObserverToPlayerBridge _runOverBridge;
         private readonly float[] _hsBuf = new float[8];
         private readonly Vector3[] _nsBuf = new Vector3[8];
         private readonly float[] _hsSort = new float[8];
@@ -180,6 +378,9 @@ namespace BtrDrivable
         private readonly float[] _wheelCompPrev = new float[8];
         private readonly bool[] _wheelHadContact = new bool[8];
         private readonly RaycastHit[] _rayBuf = new RaycastHit[32];
+        private readonly RaycastHit[] _boxHitBuf = new RaycastHit[32];
+        private readonly Collider[] _treeOverlapBuf = new Collider[128];
+        private int _hullMask;
 
         private IHealthController _protectedHc;
         private float _savedDamageCoeff;
@@ -201,10 +402,14 @@ namespace BtrDrivable
         public BtrMode Mode => _mode;
         public bool IsParked => _mode == BtrMode.Parked;
         public bool IsOccupied => _mode == BtrMode.Occupied;
+        public bool IsDestroyed => _destroyed;
+        public bool IsHardcore => _cfg == null || _cfg.HardcoreMode.Value;
         public Player Occupant => _player;
         internal BTRSide CurrentSide => _side;
 
         private float MaxSpeedMps => _cfg.MaxSpeedKmh.Value / 3.6f;
+
+        private static bool IsUiCursorActive => Cursor.visible && Cursor.lockState != CursorLockMode.Locked;
 
         internal bool OwnsSide(BTRSide side)
         {
@@ -217,6 +422,23 @@ namespace BtrDrivable
         {
             _view = btrView;
             _cfg = cfg;
+            _health = MaxVehicleHealth;
+            _fuel = MaxFuelLiters;
+            _destroyed = false;
+            _destroyedAtTime = -1f;
+            _destroyedExplosionTriggered = false;
+            _destroyedExplosionAtTime = -1f;
+            _rearFireFadeLogged = false;
+            _refuelActive = false;
+            _fuelEmptyLogged = false;
+            _mgAmmo = Mathf.Max(0, cfg.MgAmmoLimit.Value);
+            _agsAmmo = Mathf.Max(0, cfg.AgsAmmoLimit.Value);
+            _hardcoreLast = cfg.HardcoreMode.Value;
+            _maxHealthLast = MaxVehicleHealth;
+            _maxFuelLast = MaxFuelLiters;
+            _agsMaxLast = Mathf.Max(0, cfg.AgsAmmoLimit.Value);
+            _mgMaxLast = Mathf.Max(0, cfg.MgAmmoLimit.Value);
+            _runOverBridge = null;
 
             _view.enabled = false;
 
@@ -320,6 +542,13 @@ namespace BtrDrivable
             _suspRollVel = 0f;
             _impactShake = 0f;
             _camPitch = cfg.CameraPitch.Value;
+            _aiming = false;
+            _scopeViewActive = false;
+            _scopeFadeIn = false;
+            _scopeFade = 0f;
+            _zoom = DefaultAimZoom;
+            _agsShotIndex = 0;
+            _agsSelected = true;
 
             BuildWheelAnchors();
             SnapChassisToGround();
@@ -410,6 +639,9 @@ namespace BtrDrivable
         {
             if (_sound == null || _cfg == null) return;
             float v = Mathf.Clamp01(_cfg.EngineVolume.Value);
+            bool hardcore = IsHardcore;
+            if (_destroyed || (hardcore && _fuel <= 0.001f)) v = 0f;
+            else if (hardcore && _health < MaxVehicleHealth * 0.3f) v *= 0.85f;
             if (_sound._indoorSoundContext != null) _sound._indoorSoundContext.OverallVolume = v;
             if (_sound._outdoorSoundContext != null) _sound._outdoorSoundContext.OverallVolume = v;
         }
@@ -485,12 +717,15 @@ namespace BtrDrivable
                 }
             }
 
+            UpdateScopeTransition(dt);
             UpdateDriving(dt, throttle, steer, handbrake, occupied);
+            UpdateVehicleSystems(dt, occupied, throttle);
             UpdateWheels();
+            UpdatePitCompanions(dt);
             UpdatePedestrianHits();
             UpdateTracers(dt);
             UpdateAudioState(throttle, occupied);
-            if (occupied && _visionMode == 2) KeepThermalFullscreen();
+            if (occupied && _scopeViewActive && _visionMode == 2) KeepThermalFullscreen();
         }
 
         private static Texture2D GetThermalFullMask()
@@ -528,7 +763,7 @@ namespace BtrDrivable
 
         private void LateUpdate()
         {
-            if (_mode == BtrMode.Occupied && _visionMode == 2) KeepThermalFullscreen();
+            if (_mode == BtrMode.Occupied && _scopeViewActive && _visionMode == 2) KeepThermalFullscreen();
             if (_player == null) return;
             if (_mode == BtrMode.Occupied && _player.BtrState == EPlayerBtrState.Inside && _seatAnchor != null)
             {
@@ -562,16 +797,21 @@ namespace BtrDrivable
         private void OnDestroy()
         {
             try { if (_tracerRoot != null) Destroy(_tracerRoot.gameObject); } catch { }
+            try { ClearWreckClonedMaterials(); } catch { }
+            try { if (_activeRocketSound != null) _activeRocketSound.Release(); } catch { }
+            try { if (_activeRocketExplosion != null) _activeRocketExplosion.Dispose(); } catch { }
+            _activeRocketSound = null;
+            _activeRocketExplosion = null;
             if (_player != null) { try { HandleRaidEnd(); } catch { } }
         }
 
         private void UpdateDriving(float dt, float throttle, float steerIn, bool handbrake, bool occupied)
         {
+            bool engineDead = _destroyed || _fuel <= 0.001f;
             float maxF = MaxSpeedMps;
             float maxR = _cfg.ReverseSpeedKmh.Value / 3.6f;
             float accel = _cfg.Acceleration.Value;
             float brake = _cfg.BrakeDeceleration.Value;
-            bool engineDead = false;
 
             float cur = _speed;
             Vector3 fwd = transform.forward;
@@ -617,7 +857,7 @@ namespace BtrDrivable
 
             cur = Mathf.Clamp(cur, -maxR, maxF);
             _speed = cur;
-            _view.CurrentSpeed = cur;
+            _view.CurrentSpeed = Mathf.Abs(cur);
 
             float speedFactor = Mathf.Clamp01(Mathf.Abs(cur) / Mathf.Max(1f, maxF));
             float maxAngle = Mathf.Lerp(_cfg.SteeringLow.Value, _cfg.SteeringHigh.Value, speedFactor);
@@ -629,7 +869,13 @@ namespace BtrDrivable
             float steerInertia = Mathf.Max(0f, _cfg.SteeringInertia.Value);
             if (steerInertia <= 0.001f) _yawRate = desiredYawRate;
             else _yawRate = Mathf.Lerp(_yawRate, desiredYawRate, 1f - Mathf.Exp(-dt / steerInertia));
-            _yaw += _yawRate * dt;
+            float deltaYaw = _yawRate * dt;
+            if (Mathf.Abs(deltaYaw) > 1e-5f && RotationBlocked(deltaYaw))
+            {
+                deltaYaw = 0f;
+                _yawRate = 0f;
+            }
+            _yaw += deltaYaw;
             if (_yaw > 360f) _yaw -= 360f;
             else if (_yaw < -360f) _yaw += 360f;
 
@@ -642,21 +888,26 @@ namespace BtrDrivable
             {
                 Vector3 dir = step > 0f ? flatFwd : -flatFwd;
                 float dist = Mathf.Abs(step);
-                bool blocked = CheckBlocked(dir, dist);
-                if (!blocked) pos += flatFwd * step;
+                Quaternion bodyRot = yawRot * Quaternion.Euler(_suspPitch, 0f, _suspRoll);
+                bool blocked = !TryMoveOrSlide(ref pos, flatFwd, step, bodyRot, out float slideScale);
+                if (!blocked && slideScale < 0.999f)
+                {
+                    _speed *= slideScale;
+                    _view.CurrentSpeed = _speed;
+                }
                 if (blocked)
                 {
                     float impact = Mathf.Abs(cur);
                     _speed = 0f;
                     _view.CurrentSpeed = 0f;
                     float now = Time.time;
-                    if (impact > 1.0f && now - _lastImpactTime > 0.3f)
+                    if (impact > CrashFeedbackMinSpeed && now - _lastImpactTime > 0.3f)
                     {
                         _lastImpactTime = now;
-                        float f = Mathf.Clamp01(impact / 10f);
+                        float f = Mathf.Clamp01((impact - CrashFeedbackMinSpeed) / (CrashFeedbackMaxSpeed - CrashFeedbackMinSpeed));
 
                         _speed = -Mathf.Sign(cur) * Mathf.Min(impact * 0.16f, 2.4f);
-                        _view.CurrentSpeed = _speed;
+                        _view.CurrentSpeed = Mathf.Abs(_speed);
                         float dirSign = Mathf.Sign(Vector3.Dot(dir, flatFwd));
                         _suspPitchVel += dirSign * Mathf.Lerp(25f, 70f, f);
                         _suspRollVel += UnityEngine.Random.Range(-1f, 1f) * Mathf.Lerp(10f, 30f, f);
@@ -740,7 +991,7 @@ namespace BtrDrivable
             {
                 Vector3 anchor = basePos + yawRot * _wheelLocal[i];
                 Vector3 origin = new Vector3(anchor.x, basePos.y + 4.5f, anchor.z);
-                if (RaycastWorld(origin, Vector3.down, 30f, out RaycastHit hit))
+                if (RaycastWorld(origin, Vector3.down, 30f, out RaycastHit hit, false, true))
                 {
                     _wheelHit[i] = true;
                     _wheelGroundY[i] = hit.point.y;
@@ -839,7 +1090,7 @@ namespace BtrDrivable
                 Vector3 anchorWorld = basePos + curRot * new Vector3(local.x, 0f, local.z);
                 Vector3 mountWorld = anchorWorld + curRot * (Vector3.up * _wheelMountY);
                 Vector3 origin = new Vector3(mountWorld.x, mountWorld.y + 1.5f, mountWorld.z);
-                if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit))
+                if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit, false, true))
                 {
                     _wheelHit[i] = false;
                     _wheelHadContact[i] = false;
@@ -921,9 +1172,9 @@ namespace BtrDrivable
             if (wasAirborne && contacts > 0)
             {
                 float fallSpeed = Mathf.Max(0f, -prevVy);
-                if (fallSpeed > 2f)
+                if (fallSpeed > CrashFeedbackMinSpeed)
                 {
-                    float lf = Mathf.Clamp01(fallSpeed / 16f);
+                    float lf = Mathf.Clamp01((fallSpeed - CrashFeedbackMinSpeed) / (16f - CrashFeedbackMinSpeed));
                     _impactShake = Mathf.Max(_impactShake, Mathf.Lerp(0.04f, 0.32f, lf));
                     PlayCrashSound(lf);
                     if (_cfg.VerboseLog.Value) Log($"landing: fallSpeed={fallSpeed:0.0} wheels={contacts}");
@@ -986,40 +1237,408 @@ namespace BtrDrivable
             return true;
         }
 
-        private bool CheckBlocked(Vector3 dir, float dist)
+        private int GetHullMask()
         {
-            Quaternion yawRot = Quaternion.Euler(0f, _yaw, 0f);
-            bool forward = Vector3.Dot(dir, yawRot * Vector3.forward) >= 0f;
-            float z = forward ? 3.5f : -3.55f;
-            Vector3 basePos = transform.position;
-            float len = dist + 0.5f;
-            float[] heights = { 0.7f, 1.2f, 1.7f };
-
-            for (int ix = -1; ix <= 1; ix++)
+            if (_hullMask == 0)
             {
-                Vector3 local = new Vector3(ix * 0.85f, 0f, z);
-                Vector3 probe = basePos + yawRot * local;
-                float groundY = basePos.y - GroundOffset;
-                Vector3 downOrigin = new Vector3(probe.x, basePos.y + 4.5f, probe.z);
-                if (RaycastWorld(downOrigin, Vector3.down, 15f, out RaycastHit gh)) groundY = gh.point.y;
+                int mask = EFTHardSettings.Instance.MOVEMENT_MASK.value;
+                mask |= LayersMaskController.HighPolyWithTerrainMask.value;
+                mask |= LayersMaskController.TerrainLowPoly.value;
+                mask |= LayersMaskController.DefaultLayerMask.value;
+                mask |= 1 << LayersMaskController.DoorLayer;
+                _hullMask = mask;
+            }
+            return _hullMask;
+        }
 
-                for (int h = 0; h < heights.Length; h++)
+        private static bool IsWalkableHit(RaycastHit h)
+        {
+            if (h.collider == null) return false;
+            if (h.normal.y <= WalkableNormalY) return false;
+            int layer = h.collider.gameObject.layer;
+            return layer == LayersMaskController.TerrainLayer || layer == LayersMaskController.LowPolyColliderLayer;
+        }
+
+        private static bool IsTreeCapsule(Collider c)
+        {
+            // Unity terrain tree colliders are tall, thick capsules that are often larger than the visible trunk.
+            if (!(c is CapsuleCollider)) return false;
+            Bounds b = c.bounds;
+            return b.size.y >= 4f && Mathf.Max(b.extents.x, b.extents.z) >= 0.22f;
+        }
+
+        private static float RoundedRectSignedDistance(float x, float z, float frontZ, float rearZ, float halfWidth, float radius)
+        {
+            float cz = (frontZ + rearZ) * 0.5f;
+            float halfLen = (frontZ - rearZ) * 0.5f;
+            radius = Mathf.Min(radius, Mathf.Min(halfWidth, halfLen) - 0.01f);
+            float cw = halfWidth - radius;
+            float cl = halfLen - radius;
+            float nx = Mathf.Clamp(x, -cw, cw);
+            float nz = Mathf.Clamp(z, cz - cl, cz + cl);
+            float dx = x - nx;
+            float dz = z - nz;
+            return Mathf.Sqrt(dx * dx + dz * dz) - radius;
+        }
+
+        // Returns the smallest gap between any nearby tree trunk (using a shrunken, visual-sized capsule radius)
+        // and the hull footprint. Negative means the shrunken trunk overlaps the hull.
+        private float TreeCapsuleGap(Vector3 rootPos, Quaternion bodyRot, out RaycastHit hit)
+        {
+            hit = default;
+            float bestGap = float.MaxValue;
+            try
+            {
+                Vector3 center = rootPos + bodyRot * new Vector3(0f, HullCenterY, HullCenterZ);
+                float queryRadius = HullHalfLength + HullCornerRadius + 3f;
+                int count = Physics.OverlapSphereNonAlloc(center, queryRadius, _treeOverlapBuf, GetHullMask(), QueryTriggerInteraction.Ignore);
+                if (count <= 0) return bestGap;
+                Quaternion invRot = Quaternion.Inverse(bodyRot);
+                float rootY = rootPos.y;
+                for (int i = 0; i < count; i++)
                 {
-                    Vector3 origin = new Vector3(probe.x, groundY + heights[h], probe.z);
-                    if (RaycastWorld(origin, dir, len, out _, true)) return true;
+                    var col = _treeOverlapBuf[i];
+                    if (col == null || !(col is CapsuleCollider cap)) continue;
+                    if (col.transform.IsChildOf(transform) || !IsTreeCapsule(col)) continue;
+                    Bounds b = col.bounds;
+                    float scl = Mathf.Max(Mathf.Abs(col.transform.lossyScale.x), Mathf.Abs(col.transform.lossyScale.z));
+                    float rawR = cap.radius * Mathf.Max(scl, 0.0001f);
+                    float effR = Mathf.Clamp(rawR * TreeCapsuleRadiusScale, 0.15f, 0.50f);
+                    Vector3 local = invRot * (new Vector3(b.center.x, rootY, b.center.z) - rootPos);
+                    float x = local.x;
+                    float z = local.z;
+                    // Three height bands: lower/tapered front, mid full hull, narrower roof band.
+                    for (int band = 0; band < 3; band++)
+                    {
+                        float bandMinY, bandMaxY, halfW, frontZ, rearZ, radius;
+                        if (band == 0)
+                        {
+                            bandMinY = HullBottomY; bandMaxY = HullFrontSplitY;
+                            halfW = HullHalfWidth; frontZ = HullFrontAtHeight(0.85f); rearZ = HullCenterZ - HullHalfLength; radius = HullCornerRadius;
+                        }
+                        else if (band == 1)
+                        {
+                            bandMinY = HullFrontSplitY; bandMaxY = HullMidTopY;
+                            halfW = HullHalfWidth; frontZ = HullCenterZ + HullHalfLength; rearZ = HullCenterZ - HullHalfLength; radius = HullCornerRadius;
+                        }
+                        else
+                        {
+                            bandMinY = HullMidTopY; bandMaxY = HullTopY;
+                            halfW = HullTopHalfWidth; frontZ = HullCenterZ + HullTopHalfLength; rearZ = HullCenterZ - HullTopHalfLength; radius = HullTopCornerRadius;
+                        }
+                        if (b.max.y < rootY + bandMinY || b.min.y > rootY + bandMaxY) continue;
+                        float sdf = RoundedRectSignedDistance(x, z, frontZ, rearZ, halfW, radius);
+                        float gap = sdf - effR;
+                        if (gap >= bestGap) continue;
+                        bestGap = gap;
+                        // Closest point on the hull boundary in local space, then the obstacle->hull normal.
+                        float cz = (frontZ + rearZ) * 0.5f;
+                        float halfLen = (frontZ - rearZ) * 0.5f;
+                        float r = Mathf.Min(radius, Mathf.Min(halfW, halfLen) - 0.01f);
+                        float cw = halfW - r;
+                        float cl = halfLen - r;
+                        float nx = Mathf.Clamp(x, -cw, cw);
+                        float nz = Mathf.Clamp(z, cz - cl, cz + cl);
+                        float ddx = x - nx;
+                        float ddz = z - nz;
+                        float dl = Mathf.Sqrt(ddx * ddx + ddz * ddz);
+                        Vector3 localN;
+                        Vector3 localP;
+                        if (dl > 0.0001f)
+                        {
+                            localN = new Vector3(-ddx / dl, 0f, -ddz / dl);
+                            float s = r / dl;
+                            localP = new Vector3(nx + ddx * s, HullCenterY, nz + ddz * s);
+                        }
+                        else
+                        {
+                            localN = new Vector3(-x, 0f, -z);
+                            if (localN.sqrMagnitude < 0.0001f) localN = Vector3.forward;
+                            localN.Normalize();
+                            localP = new Vector3(x, HullCenterY, z);
+                        }
+                        hit = new RaycastHit
+                        {
+                            point = rootPos + bodyRot * localP,
+                            normal = (bodyRot * localN).normalized,
+                            distance = 0.01f
+                        };
+                    }
                 }
+            }
+            catch { }
+            return bestGap;
+        }
+
+        private bool TreeCapsuleBlocked(Vector3 rootPos, Quaternion bodyRot, Vector3 dir, float dist, out RaycastHit hit)
+        {
+            hit = default;
+            float curGap = TreeCapsuleGap(rootPos, bodyRot, out _);
+            if (curGap == float.MaxValue) return false;
+            float bestGap = float.MaxValue;
+            float midDist = dist * 0.5f + 0.06f;
+            float endDist = dist + 0.06f;
+            float g1 = TreeCapsuleGap(rootPos + dir * midDist, bodyRot, out RaycastHit h1);
+            if (g1 < bestGap) { bestGap = g1; hit = h1; }
+            float g2 = TreeCapsuleGap(rootPos + dir * endDist, bodyRot, out RaycastHit h2);
+            if (g2 < bestGap) { bestGap = g2; hit = h2; }
+            // Block when the shrunken trunk is actually reached and the move is not escaping an existing overlap.
+            return bestGap <= 0f && bestGap <= curGap + 0.001f;
+        }
+
+        private bool IsLowObstacleHit(RaycastHit h)
+        {
+            if (h.collider == null) return false;
+            float climb = _cfg != null ? _cfg.MaxClimbHeight.Value : 0.55f;
+            climb = Mathf.Clamp(climb, 0.2f, 1.0f);
+            float limitY = transform.position.y + (HullCenterY - HullHalfHeight) + climb;
+            return h.collider.bounds.max.y <= limitY;
+        }
+
+        private bool BoxBlocked(Vector3 rootPos, Quaternion bodyRot, Vector3 dir, float dist, out RaycastHit hit)
+        {
+            hit = default;
+            float best = float.MaxValue;
+            bool any = false;
+            float castDist = dist + 0.06f;
+            int mask = GetHullMask();
+
+            // Real tree trunks: block against a shrunken, visual-sized capsule instead of the oversized terrain proxy.
+            if (TreeCapsuleBlocked(rootPos, bodyRot, dir, dist, out RaycastHit treeHit))
+            {
+                hit = treeHit;
+                return true;
+            }
+
+            // 1) Mid hull: full rounded-rectangle footprint above the sloped front split.
+            float midCenterY = (HullFrontSplitY + HullMidTopY) * 0.5f;
+            float midHalfH = (HullMidTopY - HullFrontSplitY) * 0.5f;
+            Vector3 midCenter = rootPos + bodyRot * new Vector3(0f, midCenterY, HullCenterZ);
+            TryHullBoxCast(midCenter, new Vector3(HullHalfWidth, midHalfH, HullCoreHalfLength), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            TryHullBoxCast(midCenter, new Vector3(HullCoreHalfWidth, midHalfH, HullHalfLength), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            float midSphereOffset = Mathf.Max(0f, midHalfH - HullCornerRadius);
+            for (int ci = 0; ci < 4; ci++)
+            {
+                float cx = (ci == 0 || ci == 3) ? -HullCoreHalfWidth : HullCoreHalfWidth;
+                float cz = HullCenterZ + ((ci < 2) ? HullCoreHalfLength : -HullCoreHalfLength);
+                Vector3 p1 = rootPos + bodyRot * new Vector3(cx, midCenterY - midSphereOffset, cz);
+                Vector3 p2 = rootPos + bodyRot * new Vector3(cx, midCenterY + midSphereOffset, cz);
+                TryHullCapsuleCast(p1, p2, HullCornerRadius, dir, castDist, mask, ref best, ref any, ref hit);
+            }
+
+            // 1b) Top hull / roof band: narrower and shorter than the mid hull to match the real silhouette
+            // and avoid invisible snags when passing close to trees.
+            float topCenterY = (HullMidTopY + HullTopY) * 0.5f;
+            float topHalfH = (HullTopY - HullMidTopY) * 0.5f;
+            float topR = Mathf.Min(HullTopCornerRadius, topHalfH - 0.01f);
+            float topCoreW = HullTopHalfWidth - topR;
+            float topCoreLen = HullTopHalfLength - topR;
+            Vector3 topCenter = rootPos + bodyRot * new Vector3(0f, topCenterY, HullCenterZ);
+            TryHullBoxCast(topCenter, new Vector3(HullTopHalfWidth, topHalfH, topCoreLen), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            TryHullBoxCast(topCenter, new Vector3(topCoreW, topHalfH, HullTopHalfLength), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            float topSphereOffset = Mathf.Max(0f, topHalfH - topR);
+            for (int ci = 0; ci < 4; ci++)
+            {
+                float cx = (ci == 0 || ci == 3) ? -topCoreW : topCoreW;
+                float cz = HullCenterZ + ((ci < 2) ? topCoreLen : -topCoreLen);
+                Vector3 p1 = rootPos + bodyRot * new Vector3(cx, topCenterY - topSphereOffset, cz);
+                Vector3 p2 = rootPos + bodyRot * new Vector3(cx, topCenterY + topSphereOffset, cz);
+                TryHullCapsuleCast(p1, p2, topR, dir, castDist, mask, ref best, ref any, ref hit);
+            }
+
+            // 2) Lower hull: full width, front shortened behind the sloped front glacis.
+            float lowerHalfLen = HullHalfLength - FrontSlopeRun * 0.5f;
+            float lowerCenterZ = HullCenterZ - FrontSlopeRun * 0.5f;
+            float lowerCenterY = (HullBottomY + HullFrontSplitY) * 0.5f;
+            float lowerHalfH = (HullFrontSplitY - HullBottomY) * 0.5f;
+            float lowerR = Mathf.Min(HullLowerCornerRadius, lowerHalfH - 0.01f);
+            float lowerCoreW = HullHalfWidth - lowerR;
+            float lowerCoreLen = lowerHalfLen - lowerR;
+            Vector3 lowerCenter = rootPos + bodyRot * new Vector3(0f, lowerCenterY, lowerCenterZ);
+            TryHullBoxCast(lowerCenter, new Vector3(HullHalfWidth, lowerHalfH, lowerCoreLen), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            TryHullBoxCast(lowerCenter, new Vector3(lowerCoreW, lowerHalfH, lowerHalfLen), bodyRot, dir, castDist, mask, ref best, ref any, ref hit);
+            float lowerSphereOffset = Mathf.Max(0f, lowerHalfH - lowerR);
+            for (int ci = 0; ci < 4; ci++)
+            {
+                float cx = (ci == 0 || ci == 3) ? -lowerCoreW : lowerCoreW;
+                float cz = lowerCenterZ + ((ci < 2) ? lowerCoreLen : -lowerCoreLen);
+                Vector3 p1 = rootPos + bodyRot * new Vector3(cx, lowerCenterY - lowerSphereOffset, cz);
+                Vector3 p2 = rootPos + bodyRot * new Vector3(cx, lowerCenterY + lowerSphereOffset, cz);
+                TryHullCapsuleCast(p1, p2, lowerR, dir, castDist, mask, ref best, ref any, ref hit);
+            }
+
+            // 3) Sloped lower front glacis: rounded slab from lower front edge up to the upper front edge.
+            // The central tilted box plus two tilted side capsules keep the exact same width and corner radius as the hull.
+            float run = FrontSlopeRun;
+            float rise = FrontSlopeRise;
+            float slopeLen = Mathf.Sqrt(run * run + rise * rise);
+            float cos = run / slopeLen;
+            float sin = rise / slopeLen;
+            float zCut = HullCenterZ + HullHalfLength - run;
+            float frontZ = HullCenterZ + HullHalfLength;
+            float slopeAngle = Mathf.Atan2(rise, run) * Mathf.Rad2Deg;
+            float halfThick = FrontSlopeThickness * 0.5f;
+            Vector3 slopeCenterLocal = new Vector3(
+                0f,
+                (HullBottomY + HullFrontSplitY) * 0.5f + cos * halfThick,
+                (zCut + frontZ) * 0.5f - sin * halfThick);
+            Quaternion slopeRot = bodyRot * Quaternion.Euler(-slopeAngle, 0f, 0f);
+            Vector3 slopeCenter = rootPos + bodyRot * slopeCenterLocal;
+            TryHullBoxCast(slopeCenter, new Vector3(HullCoreHalfWidth, halfThick, slopeLen * 0.5f), slopeRot, dir, castDist, mask, ref best, ref any, ref hit);
+            float capInset = Mathf.Min(HullCornerRadius, slopeLen * 0.45f);
+            for (int si = 0; si < 2; si++)
+            {
+                float sx = si == 0 ? -HullCoreHalfWidth : HullCoreHalfWidth;
+                Vector3 lowLocal = new Vector3(
+                    sx,
+                    HullBottomY + cos * HullCornerRadius + sin * capInset,
+                    zCut - sin * HullCornerRadius + cos * capInset);
+                Vector3 highLocal = new Vector3(
+                    sx,
+                    HullFrontSplitY + cos * HullCornerRadius - sin * capInset,
+                    frontZ - sin * HullCornerRadius - cos * capInset);
+                Vector3 p1 = rootPos + bodyRot * lowLocal;
+                Vector3 p2 = rootPos + bodyRot * highLocal;
+                TryHullCapsuleCast(p1, p2, HullCornerRadius, dir, castDist, mask, ref best, ref any, ref hit);
+            }
+
+            return any;
+        }
+
+        private void TryHullBoxCast(Vector3 center, Vector3 halfExtents, Quaternion rotation, Vector3 dir, float castDist, int mask,
+            ref float best, ref bool any, ref RaycastHit hit)
+        {
+            try
+            {
+                int n = Physics.BoxCastNonAlloc(center, halfExtents, dir, _boxHitBuf, rotation, castDist, mask, QueryTriggerInteraction.Ignore);
+                ConsiderHullHits(n, ref best, ref any, ref hit);
+            }
+            catch { }
+        }
+
+        private void TryHullCapsuleCast(Vector3 p1, Vector3 p2, float radius, Vector3 dir, float castDist, int mask,
+            ref float best, ref bool any, ref RaycastHit hit)
+        {
+            try
+            {
+                int n = Physics.CapsuleCastNonAlloc(p1, p2, radius, dir, _boxHitBuf, castDist, mask, QueryTriggerInteraction.Ignore);
+                ConsiderHullHits(n, ref best, ref any, ref hit);
+            }
+            catch { }
+        }
+
+        private void ConsiderHullHits(int count, ref float best, ref bool any, ref RaycastHit hit)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var h = _boxHitBuf[i];
+                if (h.collider == null) continue;
+                if (h.collider.transform.IsChildOf(transform)) continue;
+                if (h.distance <= 0.001f) continue;
+                if (IsWalkableHit(h)) continue;
+                if (IsLowObstacleHit(h)) continue;
+                if (IsTreeCapsule(h.collider)) continue;
+                if (h.distance < best) { best = h.distance; hit = h; any = true; }
+            }
+        }
+
+        private bool TryMoveOrSlide(ref Vector3 pos, Vector3 flatFwd, float step, Quaternion bodyRot, out float slideScale)
+        {
+            slideScale = 1f;
+            Vector3 dir = step > 0f ? flatFwd : -flatFwd;
+            float dist = Mathf.Abs(step);
+            if (!BoxBlocked(pos, bodyRot, dir, dist, out RaycastHit hit))
+            {
+                pos += dir * dist;
+                return true;
+            }
+
+            // Reverse impacts always stop; only forward glancing scrapes deflect.
+            if (step <= 0f) return false;
+
+            Vector3 normal = hit.normal;
+            normal.y = 0f;
+            if (normal.sqrMagnitude <= 0.0001f) return false;
+            normal.Normalize();
+
+            float dotDN = Vector3.Dot(dir, normal);
+            if (dotDN > 0.05f) return false;
+            float into = Mathf.Clamp01(-dotDN);
+            // Head-on or wide-angle hits stop / bounce instead of sliding sideways.
+            if (into > GlancingMaxInto) return false;
+
+            Vector3 tangent = dir - normal * dotDN;
+            tangent.y = 0f;
+            float along = tangent.magnitude;
+            if (along <= 0.05f) return false;
+            tangent /= along;
+
+            float slideDist = dist * along;
+            if (BoxBlocked(pos, bodyRot, tangent, slideDist, out _)) return false;
+
+            // Slide along the wall tangent without changing the vehicle's heading.
+            pos += tangent * slideDist;
+            slideScale = along;
+            return true;
+        }
+
+        private bool RotationBlocked(float deltaYaw)
+        {
+            Quaternion yawStep = Quaternion.Euler(0f, deltaYaw, 0f);
+            Vector3 pivot = transform.position;
+            Quaternion rot = transform.rotation;
+            const float probeRadius = 0.16f;
+            for (int hi = 0; hi < HullRotationProbes.Length; hi++)
+            {
+                HullProbeRing ring = HullRotationProbes[hi];
+                float h = ring.height;
+                for (int pi = 0; pi < ring.points.Length; pi++)
+                {
+                    Vector2 pt = ring.points[pi];
+                    Vector3 oldW = pivot + rot * new Vector3(pt.x, h, pt.y);
+                    Vector3 newW = pivot + yawStep * (oldW - pivot);
+                    Vector3 disp = newW - oldW;
+                    float len = disp.magnitude;
+                    if (len < 0.0005f) continue;
+                    Vector3 dir = disp / len;
+                    int n = 0;
+                    try
+                    {
+                        n = Physics.SphereCastNonAlloc(oldW, probeRadius, dir, _boxHitBuf, len + 0.03f, GetHullMask(), QueryTriggerInteraction.Ignore);
+                    }
+                    catch { continue; }
+                    for (int i = 0; i < n; i++)
+                    {
+                        var hh = _boxHitBuf[i];
+                        if (hh.collider == null) continue;
+                        if (hh.collider.transform.IsChildOf(transform)) continue;
+                        if (hh.distance <= 0.001f) continue;
+                        if (IsWalkableHit(hh)) continue;
+                        if (IsLowObstacleHit(hh)) continue;
+                        if (IsTreeCapsule(hh.collider)) continue;
+                        return true;
+                    }
+                }
+            }
+            // Rotation against shrunken tree trunks (keeps real tree collisions without the oversized proxy).
+            float curTreeGap = TreeCapsuleGap(pivot, rot, out _);
+            if (curTreeGap != float.MaxValue)
+            {
+                float newTreeGap = TreeCapsuleGap(pivot, yawStep * rot, out _);
+                if (newTreeGap <= 0f && newTreeGap <= curTreeGap + 0.001f) return true;
             }
             return false;
         }
 
-        private bool RaycastWorld(Vector3 origin, Vector3 dir, float dist, out RaycastHit best, bool ignoreWalkable = false)
+        private bool RaycastWorld(Vector3 origin, Vector3 dir, float dist, out RaycastHit best, bool ignoreWalkable = false, bool useHullMask = false)
         {
             best = default;
             float bd = float.MaxValue;
             bool any = false;
             try
             {
-                int count = Physics.RaycastNonAlloc(origin, dir, _rayBuf, dist, EFTHardSettings.Instance.MOVEMENT_MASK, QueryTriggerInteraction.Ignore);
+                int mask = useHullMask ? GetHullMask() : EFTHardSettings.Instance.MOVEMENT_MASK;
+                int count = Physics.RaycastNonAlloc(origin, dir, _rayBuf, dist, mask, QueryTriggerInteraction.Ignore);
                 for (int i = 0; i < count; i++)
                 {
                     var h = _rayBuf[i];
@@ -1040,7 +1659,7 @@ namespace BtrDrivable
             bool forward = _speed >= 0f;
             float wheelSpeed = Mathf.Abs(_speed);
 
-            _view.CurrentSpeed = _speed;
+            _view.CurrentSpeed = Mathf.Abs(_speed);
             _view.MoveSpeed = MaxSpeedMps;
             _view.TargetRotation = transform.rotation;
             _view.VehicleMoveDirection = forward ? EVehicleMoveDirection.Forward : EVehicleMoveDirection.Backward;
@@ -1081,9 +1700,925 @@ namespace BtrDrivable
 
         private void UpdateDriverExtras(float dt)
         {
-            if (Input.GetKeyDown(_cfg.HeadlightsKey.Value)) ToggleLights();
-            if (Input.GetKeyDown(_cfg.HornKey.Value)) PlayHorn();
+            if (Input.GetKeyDown(_cfg.HeadlightsKey.Value) && !_destroyed) ToggleLights();
+            if (Input.GetKeyDown(_cfg.HornKey.Value) && !_destroyed) PlayHorn();
             if (Input.GetKeyDown(_cfg.VisionKey.Value)) CycleVisionMode();
+            _refuelActive = false;
+            if (Input.GetKey(_cfg.RefuelKey.Value)) RefuelFromInventory(dt);
+        }
+
+        private void UpdateVehicleSystems(float dt, bool occupied, float throttle)
+        {
+            bool hardcore = IsHardcore;
+            if (hardcore != _hardcoreLast)
+            {
+                _hardcoreLast = hardcore;
+                ResetVehicleResources();
+                Log(hardcore ? "hardcore mode enabled" : "hardcore mode disabled");
+            }
+
+            // Live-apply F12 changes to max health, fuel capacity and ammo limits.
+            float hpMax = MaxVehicleHealth;
+            if (!Mathf.Approximately(hpMax, _maxHealthLast))
+            {
+                if (!_destroyed) _health = _health >= _maxHealthLast - 0.01f ? hpMax : Mathf.Min(_health, hpMax);
+                _maxHealthLast = hpMax;
+            }
+            float fuelMax = MaxFuelLiters;
+            if (!Mathf.Approximately(fuelMax, _maxFuelLast))
+            {
+                _fuel = _fuel >= _maxFuelLast - 0.01f ? fuelMax : Mathf.Min(_fuel, fuelMax);
+                _maxFuelLast = fuelMax;
+            }
+            int agsMax = _cfg != null ? Mathf.Max(0, _cfg.AgsAmmoLimit.Value) : 50;
+            if (agsMax != _agsMaxLast)
+            {
+                _agsAmmo = _agsAmmo >= _agsMaxLast ? agsMax : Mathf.Min(_agsAmmo, agsMax);
+                _agsMaxLast = agsMax;
+            }
+            int mgMax = _cfg != null ? Mathf.Max(0, _cfg.MgAmmoLimit.Value) : 500;
+            if (mgMax != _mgMaxLast)
+            {
+                _mgAmmo = _mgAmmo >= _mgMaxLast ? mgMax : Mathf.Min(_mgAmmo, mgMax);
+                _mgMaxLast = mgMax;
+            }
+
+            if (occupied && hardcore && !_destroyed && _fuel > 0f)
+            {
+                float speedNorm = Mathf.Clamp01(Mathf.Abs(_speed) / Mathf.Max(1f, MaxSpeedMps));
+                float rate = 0.04f + 0.30f * speedNorm + 0.16f * Mathf.Abs(throttle);
+                _fuel = Mathf.Max(0f, _fuel - rate * dt);
+                if (_fuel <= 0f && !_fuelEmptyLogged)
+                {
+                    _fuelEmptyLogged = true;
+                    Log("fuel depleted");
+                }
+            }
+            ApplyEngineVolume();
+            UpdateRearFireEffect();
+            UpdateDestroyedExplosion();
+        }
+
+        private void ResetVehicleResources()
+        {
+            if (_wreckSkinApplied)
+            {
+                _wreckSkinApplied = false;
+                try { ApplyBtrSkin(_cfg != null ? _cfg.Skin.Value : "Cleare", false); }
+                catch (Exception e) { LogOnce("skin-restore", e); }
+                ClearWreckClonedMaterials();
+            }
+            _health = MaxVehicleHealth;
+            _fuel = MaxFuelLiters;
+            _mgAmmo = Mathf.Max(0, _cfg != null ? _cfg.MgAmmoLimit.Value : 500);
+            _agsAmmo = Mathf.Max(0, _cfg != null ? _cfg.AgsAmmoLimit.Value : 50);
+            _maxHealthLast = MaxVehicleHealth;
+            _maxFuelLast = MaxFuelLiters;
+            _agsMaxLast = _agsAmmo;
+            _mgMaxLast = _mgAmmo;
+            _destroyed = false;
+            _destroyedAtTime = -1f;
+            _destroyedExplosionTriggered = false;
+            _destroyedExplosionAtTime = -1f;
+            _rearFireFadeLogged = false;
+            _refuelActive = false;
+            _fuelEmptyLogged = false;
+            try { ApplyEngineVolume(); } catch { }
+            UpdateRearFireEffect();
+        }
+
+        private void RefuelFromInventory(float dt)
+        {
+            if (_player == null || _destroyed || _fuel >= MaxFuelLiters - 0.01f) return;
+            try
+            {
+                var controller = _player.InventoryController;
+                var inv = controller != null ? controller.Inventory : null;
+                var equipment = inv != null ? inv.Equipment : null;
+                if (equipment == null) return;
+
+                float wantUnits = Mathf.Min(MaxFuelLiters - _fuel, RefuelRateLitersPerSec * dt) / FuelPerResourceUnit;
+                if (wantUnits <= 0.00001f) return;
+                bool changed = false;
+                foreach (var item in equipment.GetAllItems())
+                {
+                    if (item == null) continue;
+                    string id = item.TemplateId.ToString();
+                    if (!string.Equals(id, FuelTankTemplateId, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(id, JerrycanTemplateId, StringComparison.OrdinalIgnoreCase)) continue;
+                    ResourceComponent res = null;
+                    try { res = item.GetItemComponent<ResourceComponent>(); } catch { }
+                    if (res == null || res.Value <= 0.001f) continue;
+                    float take = Mathf.Min(res.Value, wantUnits);
+                    if (take <= 0.00001f) continue;
+                    res.Value -= take;
+                    if (res.Value < 0.0001f) res.Value = 0f;
+                    _fuel = Mathf.Min(MaxFuelLiters, _fuel + take * FuelPerResourceUnit);
+                    wantUnits -= take;
+                    changed = true;
+                    _refuelActive = true;
+                    try { item.RaiseRefreshEvent(false, false); } catch { }
+                    if (wantUnits <= 0.00001f || _fuel >= MaxFuelLiters - 0.01f) break;
+                }
+                if (changed)
+                {
+                    _fuelEmptyLogged = false;
+                    try { controller.ReportProfileUpdate(); } catch { }
+                }
+            }
+            catch (Exception e) { LogOnce("refuel", e); }
+        }
+
+        internal void ApplyBallisticDamage(float rawDamage, float penetrationPower)
+        {
+            if (rawDamage <= 0f || _destroyed) return;
+            // Class 5 protection: rounds with penetration at or below the class 5 threshold are immune.
+            if (penetrationPower <= BtrArmorPenThreshold) return;
+            ApplyVehicleDamage(rawDamage * BallisticDamageScale, "ballistic");
+        }
+
+        internal void OnWorldExplosion(Vector3 explosionPosition, IExplosiveItem item, string throwerProfileId)
+        {
+            if (_destroyed || item == null) return;
+            // Ignore explosions caused by the BTR gunner's own weapon.
+            string ownerProfileId = _player != null ? _player.ProfileId : null;
+            if (string.IsNullOrEmpty(ownerProfileId))
+            {
+                try { var main = Singleton<GameWorld>.Instance != null ? Singleton<GameWorld>.Instance.MainPlayer : null; if (main != null) ownerProfileId = main.ProfileId; } catch { }
+            }
+            if (!string.IsNullOrEmpty(ownerProfileId) && !string.IsNullOrEmpty(throwerProfileId) &&
+                string.Equals(throwerProfileId, ownerProfileId, StringComparison.OrdinalIgnoreCase)) return;
+            float maxDist = item.MaxExplosionDistance;
+            if (maxDist <= 0.01f) return;
+            float minDist = item.MinExplosionDistance;
+            Vector3 local = transform.InverseTransformPoint(explosionPosition);
+            Vector3 closest = new Vector3(
+                Mathf.Clamp(local.x, -HullHalfWidth, HullHalfWidth),
+                Mathf.Clamp(local.y, HullCenterY - HullHalfHeight, HullCenterY + HullHalfHeight),
+                Mathf.Clamp(local.z, HullCenterZ - HullHalfLength, HullCenterZ + HullHalfLength));
+            float dist = Vector3.Distance(local, closest);
+            if (dist >= maxDist) return;
+            float t = minDist >= maxDist
+                ? Mathf.Clamp01(1f - dist / maxDist)
+                : Mathf.InverseLerp(maxDist, minDist, dist);
+            float strength = item.GetStrength;
+            if (strength <= 0f) strength = maxDist * 12f;
+            float damage = strength * Mathf.Clamp01(t) * ExplosionDamageScale;
+            if (damage <= 0f) return;
+            if (Time.time - _lastExplosionDamageTime < 0.05f) return;
+            _lastExplosionDamageTime = Time.time;
+            ApplyVehicleDamage(damage, "explosion");
+        }
+
+        internal void OnSeatedExplosionDamage(float damage)
+        {
+            if (_destroyed || damage <= 0f) return;
+            if (Time.time - _lastExplosionDamageTime < 0.08f) return;
+            _lastExplosionDamageTime = Time.time;
+            ApplyVehicleDamage(damage * 2.2f, "mine");
+        }
+
+        private void ApplyVehicleDamage(float amount, string source)
+        {
+            if (amount <= 0f || _destroyed || !IsHardcore) return;
+            _health = Mathf.Max(0f, _health - amount);
+            if (_cfg != null && _cfg.VerboseLog.Value)
+                Log($"damage {amount:0} ({source}) -> hull {_health:0}/{MaxVehicleHealth:0}");
+            if (_health <= 0f) DestroyVehicle();
+        }
+
+        private void DestroyVehicle()
+        {
+            if (_destroyed) return;
+            _destroyed = true;
+            _health = 0f;
+            _speed = 0f;
+            _refuelActive = false;
+            try { _view.CurrentSpeed = 0f; } catch { }
+            try { StopGunSounds(); } catch { }
+            try { SetLightsEnabled(false); } catch { }
+            try { ApplyEngineVolume(); } catch { }
+            _destroyedAtTime = Time.time;
+            _destroyedExplosionTriggered = false;
+            _destroyedExplosionAtTime = -1f;
+            _rearFireFadeLogged = false;
+            _wreckSkinApplied = false;
+            Log("vehicle destroyed");
+        }
+
+        private void UpdateDestroyedExplosion()
+        {
+            if (!_destroyed || _destroyedExplosionTriggered || _destroyedAtTime < 0f) return;
+            if (Time.time - _destroyedAtTime < DestroyedExplosionDelay) return;
+            _destroyedExplosionTriggered = true;
+            _destroyedExplosionAtTime = Time.time;
+            try { _wreckSkinApplied = ApplyBtrSkin("HeavyDirt", true); } catch (Exception e) { LogOnce("wreck-skin", e); }
+            try { RemoveExhaustSmoke(); } catch (Exception e) { LogOnce("exhaust-remove", e); }
+            Log("destroyed 20s countdown finished: starting rocket explosion");
+            try { StartCoroutine(DestroyedExplosionRoutine()); }
+            catch (Exception e) { LogOnce("destroyed-explosion-start", e); }
+            try { KillSeatedPlayerByFinalExplosion(); } catch (Exception e) { LogOnce("destroyed-explosion-kill", e); }
+        }
+
+        private void KillSeatedPlayerByFinalExplosion()
+        {
+            if (_mode != BtrMode.Occupied || _player == null) return;
+            if (_player.BtrState != EPlayerBtrState.Inside) return;
+            var hc = _player.ActiveHealthController;
+            if (hc == null || !hc.IsAlive) return;
+            try { RestorePlayerProtection(); } catch { }
+            hc.Kill(EDamageType.Explosion);
+            Log("seated player killed by destruction explosion (did not exit in time)");
+        }
+
+        private bool ApplyBtrSkin(string skinName, bool darken)
+        {
+            try
+            {
+                string resolved = string.IsNullOrEmpty(skinName) ? "Cleare" : skinName.Trim();
+                GameObject prefab = BtrDrivableManager.LoadPrefab(ref resolved);
+                if (prefab == null)
+                {
+                    Log("skin prefab not found: " + skinName);
+                    return false;
+                }
+                var donorRenderers = new Dictionary<string, Renderer>(StringComparer.Ordinal);
+                foreach (var r in prefab.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null) continue;
+                    string key = SkinRelativePath(prefab.transform, r.transform);
+                    if (!donorRenderers.ContainsKey(key)) donorRenderers[key] = r;
+                }
+                var donorMeshes = new Dictionary<string, Mesh>(StringComparer.Ordinal);
+                foreach (var mf in prefab.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf == null || mf.sharedMesh == null) continue;
+                    string key = SkinRelativePath(prefab.transform, mf.transform);
+                    if (!donorMeshes.ContainsKey(key)) donorMeshes[key] = mf.sharedMesh;
+                }
+                var clonedForThisCall = new Dictionary<Material, Material>();
+                var darkenedTextures = new Dictionary<Texture, Texture>();
+                int darkenedProps = 0;
+                int renderers = 0;
+                foreach (var r in GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null) continue;
+                    string key = SkinRelativePath(transform, r.transform);
+                    if (!donorRenderers.TryGetValue(key, out Renderer donor) || donor == null) continue;
+                    Material[] mats = donor.sharedMaterials;
+                    if (mats == null || mats.Length == 0) continue;
+                    if (darken)
+                    {
+                        var outMats = new Material[mats.Length];
+                        for (int i = 0; i < mats.Length; i++)
+                        {
+                            Material src = mats[i];
+                            if (src == null) continue;
+                            if (!clonedForThisCall.TryGetValue(src, out Material clone) || clone == null)
+                            {
+                                clone = new Material(src);
+                                clone.name = src.name + "_BtrWreck";
+                                darkenedProps += DarkenWreckMaterial(clone, src, darkenedTextures);
+                                clonedForThisCall[src] = clone;
+                                _wreckClonedMaterials.Add(clone);
+                            }
+                            outMats[i] = clone;
+                        }
+                        r.sharedMaterials = outMats;
+                    }
+                    else
+                    {
+                        r.sharedMaterials = mats;
+                    }
+                    renderers++;
+                }
+                int meshes = 0;
+                foreach (var mf in GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf == null) continue;
+                    string key = SkinRelativePath(transform, mf.transform);
+                    if (!donorMeshes.TryGetValue(key, out Mesh mesh) || mesh == null) continue;
+                    mf.sharedMesh = mesh;
+                    meshes++;
+                }
+                Log($"skin applied: {resolved} renderers={renderers} meshes={meshes} darken={darken} clones={clonedForThisCall.Count} texClones={darkenedTextures.Count} colorProps={darkenedProps}");
+                return renderers > 0;
+            }
+            catch (Exception e)
+            {
+                LogOnce("skin-swap", e);
+                return false;
+            }
+        }
+
+        private int DarkenWreckMaterial(Material clone, Material src, Dictionary<Texture, Texture> texCache)
+        {
+            if (clone == null) return 0;
+            int count = 0;
+            string[] texProps = { "_MainTex", "_BaseMap", "_Albedo" };
+            for (int i = 0; i < texProps.Length; i++)
+            {
+                try
+                {
+                    if (!clone.HasProperty(texProps[i])) continue;
+                    Texture srcTex = src != null ? src.GetTexture(texProps[i]) : null;
+                    if (srcTex == null) srcTex = clone.GetTexture(texProps[i]);
+                    if (srcTex == null) continue;
+                    Texture2D dark = null;
+                    if (texCache.TryGetValue(srcTex, out Texture cached) && cached != null)
+                    {
+                        dark = cached as Texture2D;
+                    }
+                    else
+                    {
+                        dark = CreateDarkenedTexture(srcTex, WreckSkinDarken);
+                        if (dark != null)
+                        {
+                            texCache[srcTex] = dark;
+                            _wreckClonedTextures.Add(dark);
+                        }
+                    }
+                    if (dark != null)
+                    {
+                        clone.SetTexture(texProps[i], dark);
+                        count++;
+                        break;
+                    }
+                }
+                catch { }
+            }
+            if (count > 0) return count;
+
+            // Fallback when the material has no usable albedo texture.
+            string[] props = { "_Color", "_BaseTintColor", "_BaseColor", "_MainColor", "_TintColor", "_Tint", "_MainTint" };
+            for (int i = 0; i < props.Length; i++)
+            {
+                try
+                {
+                    if (!clone.HasProperty(props[i])) continue;
+                    Color c = clone.GetColor(props[i]);
+                    c.r *= WreckSkinDarken;
+                    c.g *= WreckSkinDarken;
+                    c.b *= WreckSkinDarken;
+                    clone.SetColor(props[i], c);
+                    count++;
+                }
+                catch { }
+            }
+            return count;
+        }
+
+        private static Texture2D CreateDarkenedTexture(Texture src, float factor)
+        {
+            if (src == null) return null;
+            RenderTexture rt = null;
+            Texture2D tex = null;
+            RenderTexture prev = RenderTexture.active;
+            try
+            {
+                int w = Mathf.Clamp(src.width, 1, 2048);
+                int h = Mathf.Clamp(src.height, 1, 2048);
+                rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                tex = new Texture2D(w, h, TextureFormat.RGBA32, true, false);
+                tex.ReadPixels(new Rect(0f, 0f, w, h), 0, 0, false);
+                Color32[] px = tex.GetPixels32();
+                for (int i = 0; i < px.Length; i++)
+                {
+                    Color32 c = px[i];
+                    c.r = (byte)Mathf.Clamp(Mathf.RoundToInt(c.r * factor), 0, 255);
+                    c.g = (byte)Mathf.Clamp(Mathf.RoundToInt(c.g * factor), 0, 255);
+                    c.b = (byte)Mathf.Clamp(Mathf.RoundToInt(c.b * factor), 0, 255);
+                    px[i] = c;
+                }
+                tex.SetPixels32(px);
+                tex.Apply(true, false);
+                tex.wrapMode = src.wrapMode;
+                tex.filterMode = src.filterMode;
+                tex.anisoLevel = src.anisoLevel;
+                tex.name = src.name + "_BtrDark";
+                return tex;
+            }
+            catch (Exception e)
+            {
+                BtrDrivablePlugin.LogOnce("wreck-tex", e);
+                if (tex != null) Destroy(tex);
+                return null;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                if (rt != null) RenderTexture.ReleaseTemporary(rt);
+            }
+        }
+
+        private void ClearWreckClonedMaterials()
+        {
+            for (int i = 0; i < _wreckClonedMaterials.Count; i++)
+            {
+                var m = _wreckClonedMaterials[i];
+                if (m != null) Destroy(m);
+            }
+            _wreckClonedMaterials.Clear();
+            for (int i = 0; i < _wreckClonedTextures.Count; i++)
+            {
+                var t = _wreckClonedTextures[i];
+                if (t != null) Destroy(t);
+            }
+            _wreckClonedTextures.Clear();
+        }
+
+        private void RemoveExhaustSmoke()
+        {
+            int removed = 0;
+            try
+            {
+                var controllers = GetComponentsInChildren<BTRExhaustSmokeController>(true);
+                for (int i = 0; i < controllers.Length; i++)
+                    if (controllers[i] != null) controllers[i].enabled = false;
+            }
+            catch { }
+            try
+            {
+                var systems = GetComponentsInChildren<ParticleSystem>(true);
+                for (int i = 0; i < systems.Length; i++)
+                {
+                    var ps = systems[i];
+                    if (ps == null) continue;
+                    bool isExhaust = false;
+                    Transform t = ps.transform;
+                    for (int depth = 0; t != null && t != transform && depth < 4; depth++, t = t.parent)
+                    {
+                        string n = t.name ?? string.Empty;
+                        if (n.IndexOf("Exhause", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            n.IndexOf("Exhaust", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            isExhaust = true;
+                            break;
+                        }
+                    }
+                    if (!isExhaust) continue;
+                    try { ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear); } catch { }
+                    if (ps.gameObject != null)
+                    {
+                        Destroy(ps.gameObject);
+                        removed++;
+                    }
+                }
+            }
+            catch (Exception e) { LogOnce("exhaust-remove-scan", e); }
+            Log("exhaust smoke removed after explosion: " + removed);
+        }
+
+        private static string SkinRelativePath(Transform root, Transform node)
+        {
+            if (root == null || node == null) return string.Empty;
+            var parts = new List<string>();
+            Transform cur = node;
+            while (cur != null && cur != root)
+            {
+                parts.Add(cur.name);
+                cur = cur.parent;
+            }
+            parts.Reverse();
+            return string.Join("/", parts);
+        }
+
+        private RocketSettings EnsureRocketExplosionSettings()
+        {
+            if (_rocketExplosionPrefabSettings != null) return _rocketExplosionPrefabSettings;
+            if (_rocketExplosionSettingsTried) return null;
+            _rocketExplosionSettingsTried = true;
+            try
+            {
+                const string bundleKey = "assets/content/items/ammo/patrons/patron_725.bundle";
+                GameObject prefab = null;
+                if (!TryGetEasyAsset(bundleKey, "patron_725", out prefab))
+                    TryGetEasyAsset(bundleKey, null, out prefab);
+                if (prefab == null && _rocketExplosionBundle == null)
+                {
+                    try
+                    {
+                        var loaded = AssetBundle.GetAllLoadedAssetBundles();
+                        if (loaded != null)
+                        {
+                            foreach (var b in loaded)
+                            {
+                                if (b == null) continue;
+                                if ((b.name ?? string.Empty).IndexOf("patron_725", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    _rocketExplosionBundle = b;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (prefab == null && _rocketExplosionBundle == null)
+                {
+                    string full = Path.Combine(Application.dataPath, "StreamingAssets", "Windows", bundleKey);
+                    if (File.Exists(full)) _rocketExplosionBundle = AssetBundle.LoadFromFile(full);
+                }
+                if (prefab == null && _rocketExplosionBundle != null)
+                {
+                    var gos = _rocketExplosionBundle.LoadAllAssets<GameObject>();
+                    for (int i = 0; i < gos.Length; i++)
+                    {
+                        var go = gos[i];
+                        if (go == null) continue;
+                        if (go.GetComponentInChildren<RocketSettings>(true) != null) { prefab = go; break; }
+                    }
+                }
+                if (prefab != null)
+                    _rocketExplosionPrefabSettings = prefab.GetComponentInChildren<RocketSettings>(true);
+                if (_rocketExplosionPrefabSettings != null)
+                {
+                    var rs = _rocketExplosionPrefabSettings;
+                    Log($"rocket explosion settings loaded: mat={(rs.ExplosionParticleMaterial != null)} gradient={(rs.ThermalGradient != null)} sound={(rs.ExplosionSoundBank != null)}");
+                }
+                else Log("rocket explosion settings NOT FOUND (patron_725 prefab)");
+            }
+            catch (Exception e) { LogOnce("rocket-settings", e); }
+            return _rocketExplosionPrefabSettings;
+        }
+
+        private IEnumerator DestroyedExplosionRoutine()
+        {
+            Vector3 center = transform.TransformPoint(new Vector3(0f, HullCenterY, HullCenterZ));
+            ExplosionModel model = null;
+            RocketSoundPlayer sound = null;
+            try
+            {
+                var world = Singleton<GameWorld>.Instance;
+                IPlayer owner = _player != null ? (IPlayer)_player : (world != null ? world.MainPlayer : null);
+                RocketSettings rocketSettings = EnsureRocketExplosionSettings();
+                var factory = Singleton<ItemFactory>.Instance;
+                if (factory != null)
+                {
+                    if (_rocketExplosionAmmoItem == null)
+                        _rocketExplosionAmmoItem = factory.CreateItem(MongoID.Generate(), RocketAmmoTemplateId, null);
+                    if (_rocketExplosionWeaponItem == null)
+                        _rocketExplosionWeaponItem = factory.CreateItem(MongoID.Generate(), RocketLauncherTemplateId, null);
+                }
+                Rocket rocketAmmo = _rocketExplosionAmmoItem as Rocket;
+                Weapon rocketWeapon = _rocketExplosionWeaponItem as Weapon;
+                if (owner != null && rocketAmmo != null && rocketWeapon != null && rocketSettings != null &&
+                    rocketSettings.ExplosionParticleMaterial != null)
+                {
+                    model = new ExplosionModel();
+                    model.Initialize(rocketWeapon, owner, rocketAmmo.ExplosionSettings, rocketSettings.ExplosionParticleMaterial, rocketSettings.ThermalGradient);
+                    try
+                    {
+                        // Let the blast pass through the BTR's own colliders (the epicentre is inside the hull) while keeping game collision handling for everything else.
+                        model._explosionPropagation.OnColliderDetectedEvent -= model._collidersHandler.HandleCollider;
+                        model._explosionPropagation.OnColliderDetectedEvent += (collider, unit) =>
+                            collider != null && collider.transform.IsChildOf(transform) ? true : model._collidersHandler.HandleCollider(collider, unit);
+                    }
+                    catch (Exception e) { LogOnce("rocket-explosion-filter", e); }
+                    sound = new RocketSoundPlayer();
+                    sound.Initialize(rocketSettings, transform);
+                    _activeRocketExplosion = model;
+                    _activeRocketSound = sound;
+                    Log("destroyed explosion: RShG-2 model ready at " + center);
+                }
+                else
+                {
+                    Log($"destroyed explosion: RShG-2 assets unavailable (owner={owner != null} ammo={rocketAmmo != null} weapon={rocketWeapon != null} settings={rocketSettings != null} mat={(rocketSettings != null && rocketSettings.ExplosionParticleMaterial != null)})");
+                }
+            }
+            catch (Exception e)
+            {
+                LogOnce("rocket-explosion-init", e);
+                model = null;
+                sound = null;
+            }
+
+            if (model != null)
+            {
+                if (sound != null)
+                {
+                    try { sound.PlayExplosionSound(center); }
+                    catch (Exception e) { LogOnce("rocket-explosion-sound", e); }
+                }
+                yield return StartCoroutine(model.Explode(center));
+                yield return new WaitForSeconds(sound != null ? 6f : 0.1f);
+            }
+            else
+            {
+                try { Singleton<Systems.Effects.Effects>.Instance.EmitGrenade("smallgrenade_expl", center, Vector3.up); }
+                catch (Exception e) { LogOnce("rocket-explosion-fallback", e); }
+                yield return new WaitForSeconds(0.1f);
+            }
+
+            try { if (sound != null) sound.Release(); } catch { }
+            try { if (model != null) model.Dispose(); } catch { }
+            if (ReferenceEquals(_activeRocketSound, sound)) _activeRocketSound = null;
+            if (ReferenceEquals(_activeRocketExplosion, model)) _activeRocketExplosion = null;
+            Log("destroyed explosion finished");
+        }
+
+        private void UpdateRearFireEffect()
+        {
+            bool burning = IsHardcore && _health < MaxVehicleHealth * RearFireHealthThreshold;
+            float fade = 1f;
+            if (burning && _destroyedExplosionTriggered && _destroyedExplosionAtTime >= 0f)
+            {
+                float sinceExplosion = Time.time - _destroyedExplosionAtTime - PostExplosionFireFadeDelay;
+                if (sinceExplosion >= PostExplosionFireFadeDuration)
+                {
+                    burning = false;
+                }
+                else if (sinceExplosion > 0f)
+                {
+                    if (!_rearFireFadeLogged)
+                    {
+                        _rearFireFadeLogged = true;
+                        Log("rear fire fade started (30s after destruction explosion)");
+                    }
+                    fade = 1f - Mathf.Clamp01(sinceExplosion / PostExplosionFireFadeDuration);
+                }
+            }
+            if (burning && _rearFireRoot == null)
+            {
+                try { _rearFireRoot = CreateRearFireEffect(); } catch (Exception e) { LogOnce("rear-fire", e); }
+            }
+            if (_rearFireRoot == null) return;
+            if (burning != _rearFireActive)
+            {
+                _rearFireActive = burning;
+                try { _rearFireRoot.gameObject.SetActive(burning); } catch { }
+                if (burning)
+                {
+                    try { if (_burnSource != null && !_burnSource.isPlaying) _burnSource.Play(); } catch { }
+                }
+                else
+                {
+                    try { if (_burnSource != null) _burnSource.Stop(); } catch { }
+                }
+                Log(burning ? "rear fire enabled" : "rear fire disabled");
+            }
+            if (!burning) return;
+
+            float missing = Mathf.Clamp01(1f - _health / (MaxVehicleHealth * RearFireHealthThreshold));
+            float sizeScale = Mathf.Lerp(1f, RearFireMaxScale, missing) * fade;
+            _rearFireRoot.localScale = new Vector3(sizeScale, sizeScale, sizeScale);
+            if (_rearFireLight != null)
+            {
+                float n = Mathf.PerlinNoise(Time.time * 9f, 3.7f);
+                _rearFireLight.range = (9f + 5f * missing) * Mathf.Max(0.1f, fade);
+                _rearFireLight.intensity = (1.8f + n * 1.4f) * (0.85f + 0.55f * missing) * fade;
+            }
+            if (_burnSource != null)
+            {
+                _burnSource.volume = Mathf.Clamp01((0.45f + 0.4f * missing) * fade);
+                _burnSource.pitch = 0.95f + 0.1f * missing;
+            }
+        }
+
+        private Transform CreateRearFireEffect()
+        {
+            var rootGo = new GameObject("BtrDrivable_RearFire");
+            rootGo.transform.SetParent(transform, false);
+            rootGo.transform.localPosition = new Vector3(0f, 2.0f, -2.2f);
+            rootGo.transform.localRotation = Quaternion.identity;
+
+            Texture2D fireTex = LoadEmbeddedTexture("fireball.png");
+            Texture2D smokeTex = LoadEmbeddedTexture("fire_smoke.png");
+            CreateFlameEmitter(rootGo.transform, new Vector3(-0.68f, 0f, 0f), 16f, 1.15f, 1.95f, fireTex);
+            CreateFlameEmitter(rootGo.transform, new Vector3(0.68f, -0.05f, -0.2f), 13f, 0.95f, 1.65f, fireTex);
+            CreateFlameEmitter(rootGo.transform, new Vector3(0f, 0.05f, -0.35f), 10f, 0.85f, 1.5f, fireTex);
+            CreateSmokeEmitter(rootGo.transform, new Vector3(0f, 0.3f, -0.1f), 7f, smokeTex);
+
+            var lightGo = new GameObject("RearFireLight");
+            lightGo.transform.SetParent(rootGo.transform, false);
+            lightGo.transform.localPosition = new Vector3(0f, 0.55f, 0f);
+            var l = lightGo.AddComponent<Light>();
+            l.type = LightType.Point;
+            l.color = new Color(1f, 0.45f, 0.14f, 1f);
+            l.range = 9f;
+            l.intensity = 2.2f;
+            l.shadows = LightShadows.None;
+            _rearFireLight = l;
+
+            var sndGo = new GameObject("RearFireSound");
+            sndGo.transform.SetParent(rootGo.transform, false);
+            sndGo.transform.localPosition = new Vector3(0f, 0.2f, 0f);
+            _burnSource = sndGo.AddComponent<AudioSource>();
+            _burnSource.clip = LoadOriginalClip("burning_loop.wav");
+            _burnSource.loop = true;
+            _burnSource.playOnAwake = false;
+            _burnSource.spatialBlend = 1f;
+            _burnSource.minDistance = 3f;
+            _burnSource.maxDistance = 25f;
+            _burnSource.rolloffMode = AudioRolloffMode.Linear;
+            _burnSource.dopplerLevel = 0f;
+            _burnSource.volume = 0.5f;
+            Log("rear fire effect created");
+            return rootGo.transform;
+        }
+
+        private static Texture2D LoadEmbeddedTexture(string fileName)
+        {
+            try
+            {
+                var asm = typeof(DrivableBtr).Assembly;
+                Stream st = null;
+                try { st = asm.GetManifestResourceStream("BtrDrivable.textures." + fileName); } catch { }
+                if (st == null)
+                {
+                    try
+                    {
+                        foreach (var rn in asm.GetManifestResourceNames())
+                        {
+                            if (rn.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                st = asm.GetManifestResourceStream(rn);
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (st == null) return null;
+                using (st)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        st.CopyTo(ms);
+                        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+                        if (!tex.LoadImage(ms.ToArray(), false))
+                        {
+                            UnityEngine.Object.Destroy(tex);
+                            return null;
+                        }
+                        tex.wrapMode = TextureWrapMode.Clamp;
+                        tex.filterMode = FilterMode.Bilinear;
+                        return tex;
+                    }
+                }
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("fire-tex-" + fileName, e); return null; }
+        }
+
+        private static Shader FindParticleShader(bool additive)
+        {
+            string[] names = additive
+                ? new[] { "Legacy Shaders/Particles/Additive", "Mobile/Particles/Additive", "Sprites/Default", "UI/Default" }
+                : new[] { "Sprites/Default", "Legacy Shaders/Particles/Alpha Blended", "UI/Default" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                Shader s = null;
+                try { s = Shader.Find(names[i]); } catch { }
+                if (s != null && s.name != "Hidden/InternalErrorShader") return s;
+            }
+            return null;
+        }
+
+        private static void CreateFlameEmitter(Transform parent, Vector3 localPos, float rate, float sizeMin, float sizeMax, Texture2D tex)
+        {
+            if (tex == null) return;
+            Shader shader = FindParticleShader(true);
+            if (shader == null) return;
+            var go = new GameObject("FlameEmitter");
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = Quaternion.identity;
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = ps.main;
+            main.loop = true;
+            main.playOnAwake = true;
+            main.duration = 5f;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.55f, 1.0f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.6f, 1.35f);
+            main.startSize = new ParticleSystem.MinMaxCurve(sizeMin, sizeMax);
+            main.startRotation = new ParticleSystem.MinMaxCurve(0f);
+            main.startColor = Color.white;
+            main.gravityModifier = -0.04f;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 120;
+            main.scalingMode = ParticleSystemScalingMode.Hierarchy;
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = rate;
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = 16f;
+            shape.radius = 0.34f;
+            shape.rotation = new Vector3(-90f, 0f, 0f);
+
+            var col = ps.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(Color.white, 0f),
+                    new GradientColorKey(new Color(1f, 0.82f, 0.45f), 0.25f),
+                    new GradientColorKey(new Color(1f, 0.42f, 0.08f), 0.65f),
+                    new GradientColorKey(new Color(0.55f, 0.1f, 0.02f), 1f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(0f, 0f),
+                    new GradientAlphaKey(0.95f, 0.08f),
+                    new GradientAlphaKey(0.8f, 0.6f),
+                    new GradientAlphaKey(0f, 1f)
+                });
+            col.color = new ParticleSystem.MinMaxGradient(grad);
+
+            var sol = ps.sizeOverLifetime;
+            sol.enabled = true;
+            sol.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0.55f), new Keyframe(0.35f, 1f), new Keyframe(1f, 0.25f)));
+
+            var tsa = ps.textureSheetAnimation;
+            tsa.enabled = true;
+            // fireball.png is an 8x6 sheet (cells 0 and 47 are blank), not 8x8.
+            // Hold one valid bright frame per particle to avoid sampling neighbouring cells or blank tiles.
+            tsa.mode = ParticleSystemAnimationMode.Grid;
+            tsa.numTilesX = 8;
+            tsa.numTilesY = 6;
+            tsa.animation = ParticleSystemAnimationType.WholeSheet;
+            tsa.frameOverTime = new ParticleSystem.MinMaxCurve(0f);
+            tsa.startFrame = new ParticleSystem.MinMaxCurve(2f / 48f, 28f / 48f);
+
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.renderMode = ParticleSystemRenderMode.Billboard;
+            var mat = new Material(shader);
+            mat.mainTexture = tex;
+            r.material = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            r.sortingFudge = 2f;
+            ps.Play(true);
+        }
+
+        private static void CreateSmokeEmitter(Transform parent, Vector3 localPos, float rate, Texture2D tex)
+        {
+            if (tex == null) return;
+            Shader shader = FindParticleShader(false);
+            if (shader == null) return;
+            var go = new GameObject("SmokeEmitter");
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = Quaternion.identity;
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = ps.main;
+            main.loop = true;
+            main.playOnAwake = true;
+            main.duration = 5f;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(1.8f, 3.0f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(1.0f, 1.8f);
+            main.startSize = new ParticleSystem.MinMaxCurve(1.0f, 1.9f);
+            main.startRotation = new ParticleSystem.MinMaxCurve(0f);
+            main.startColor = new Color(0.16f, 0.15f, 0.14f, 0.55f);
+            main.gravityModifier = -0.06f;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 40;
+            main.scalingMode = ParticleSystemScalingMode.Hierarchy;
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = rate;
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = 10f;
+            shape.radius = 0.25f;
+            shape.rotation = new Vector3(-90f, 0f, 0f);
+
+            var col = ps.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(new Color(0.15f, 0.14f, 0.13f), 0f), new GradientColorKey(new Color(0.08f, 0.08f, 0.08f), 1f) },
+                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.5f, 0.15f), new GradientAlphaKey(0.3f, 0.7f), new GradientAlphaKey(0f, 1f) });
+            col.color = new ParticleSystem.MinMaxGradient(grad);
+
+            var sol = ps.sizeOverLifetime;
+            sol.enabled = true;
+            sol.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0.55f), new Keyframe(0.5f, 1.4f), new Keyframe(1f, 2.0f)));
+
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.renderMode = ParticleSystemRenderMode.Billboard;
+            var mat = new Material(shader);
+            mat.mainTexture = tex;
+            r.material = mat;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            r.sortingFudge = 1f;
+            ps.Play(true);
         }
 
         private void CycleVisionMode()
@@ -1277,8 +2812,21 @@ namespace BtrDrivable
         private void SetVisionMode(int mode)
         {
             _visionMode = Mathf.Clamp(mode, 0, 2);
-            bool wantNv = _visionMode == 1;
-            bool wantThermal = _visionMode == 2;
+            RefreshVisionForScope();
+            Log("vision mode: " + (_visionMode == 0 ? "off" : (_visionMode == 1 ? "night vision" : "thermal")));
+        }
+
+        private void RefreshVisionForScope()
+        {
+            // Night vision and thermal only take effect while the scope view is active.
+            ApplyVisionEffects(_scopeViewActive ? _visionMode : 0);
+        }
+
+        private void ApplyVisionEffects(int effectMode)
+        {
+            int mode = Mathf.Clamp(effectMode, 0, 2);
+            bool wantNv = mode == 1;
+            bool wantThermal = mode == 2;
             try
             {
                 var cm = CameraManager.Instance;
@@ -1382,7 +2930,6 @@ namespace BtrDrivable
                 }
             }
             catch (Exception e) { LogOnce("vision-toggle", e); }
-            Log("vision mode: " + (_visionMode == 0 ? "off" : (_visionMode == 1 ? "night vision" : "thermal")));
         }
 
         private Vector2 ReadMouseAxis(out bool ok)
@@ -1431,14 +2978,66 @@ namespace BtrDrivable
             return true;
         }
 
+        private float TurretMaxElevation => Mathf.Clamp(_cfg != null ? _cfg.TurretElevation.Value : DefaultTurretElevation, 0f, 80f);
+        private float TurretMaxDepression => Mathf.Clamp(_cfg != null ? _cfg.TurretDepression.Value : DefaultTurretDepression, 0f, 30f);
+
+        private void UpdateScopeTransition(float dt)
+        {
+            if (_destroyed) _aiming = false;
+            if (_scopeFadeIn)
+            {
+                if (_aiming == _scopeViewActive)
+                {
+                    _scopeFadeIn = false;
+                }
+                else
+                {
+                    _scopeFade = Mathf.MoveTowards(_scopeFade, 1f, dt / 0.11f);
+                    if (_scopeFade >= 1f)
+                    {
+                        _scopeViewActive = _aiming;
+                        _scopeFadeIn = false;
+                        _currentFov = 0f;
+                        RefreshVisionForScope();
+                    }
+                    return;
+                }
+            }
+            if (!_scopeFadeIn)
+            {
+                if (_aiming != _scopeViewActive)
+                {
+                    _scopeFadeIn = true;
+                    _scopeFade = Mathf.MoveTowards(_scopeFade, 1f, dt / 0.11f);
+                    if (_scopeFade >= 1f)
+                    {
+                        _scopeViewActive = _aiming;
+                        _scopeFadeIn = false;
+                        _currentFov = 0f;
+                        RefreshVisionForScope();
+                    }
+                }
+                else if (_scopeFade > 0f)
+                {
+                    _scopeFade = Mathf.MoveTowards(_scopeFade, 0f, dt / 0.16f);
+                }
+            }
+        }
+
         private void UpdateMouseControl(float dt)
         {
             if (_cfg == null) return;
-            float minP = _cfg.CameraPitchMin.Value;
-            float maxP = _cfg.CameraPitchMax.Value;
+            float minP = Mathf.Min(_cfg.CameraPitchMin.Value, -TurretMaxElevation);
+            float maxP = Mathf.Max(_cfg.CameraPitchMax.Value, TurretMaxDepression);
             float sens = _cfg.CameraMouseSensitivity.Value;
 
-            if (_cfg.ZoomEnabled.Value)
+            // Right mouse button toggles the scope; the wheel adjusts zoom only while the scope is active.
+            if (!_destroyed && !IsUiCursorActive && Input.GetMouseButtonDown(1))
+            {
+                _aiming = !_aiming;
+                if (_aiming && _zoom <= 0.01f) _zoom = DefaultAimZoom;
+            }
+            if (_cfg.ZoomEnabled.Value && _scopeViewActive)
             {
                 float wheel = 0f;
                 try { wheel = Input.GetAxisRaw("Mouse ScrollWheel"); } catch { }
@@ -1447,7 +3046,7 @@ namespace BtrDrivable
             }
 
             float fovScale = 1f;
-            if (_cfg.ZoomEnabled.Value && _baseFov > 1f && _currentFov > 1f)
+            if (_cfg.ZoomEnabled.Value && _scopeViewActive && _baseFov > 1f && _currentFov > 1f)
             {
                 float ratio = Mathf.Clamp(_currentFov / _baseFov, 0.05f, 1f);
                 fovScale = Mathf.Lerp(1f, ratio, Mathf.Clamp01(_cfg.ZoomSensitivityScale.Value));
@@ -1519,7 +3118,7 @@ namespace BtrDrivable
         {
             if (_view == null || _view.turret == null) return;
             float targetYaw = Mathf.DeltaAngle(FlatVehicleYaw(), _camYaw);
-            float targetPitch = Mathf.Clamp(_camPitch, TurretPitchMin, TurretPitchMax);
+            float targetPitch = Mathf.Clamp(_camPitch, -TurretMaxElevation, TurretMaxDepression);
             _turretYaw = Mathf.MoveTowardsAngle(_turretYaw, targetYaw, Mathf.Max(1f, _cfg.TurretYawSpeed.Value) * dt);
             _turretPitch = Mathf.MoveTowards(_turretPitch, targetPitch, Mathf.Max(1f, _cfg.TurretPitchSpeed.Value) * dt);
             _view.turret.SetTurretRotation(_turretYaw);
@@ -1554,25 +3153,40 @@ namespace BtrDrivable
                         if (tpl != null)
                         {
                             tpl.FuzeArmTimeSec = 0f;
-                            Log("AGS fuze arming time set to 0 (explodes on first contact)");
+                            Log("2A72 fuze arming time set to 0 (explodes on first contact)");
                         }
                     }
                     catch (Exception e) { LogOnce("ags-fuze", e); }
                 }
                 _weaponsReadyLogged = true;
-                Log($"weapons ready: mgAmmo={(_ammoMg != null)} agsAmmo={(_ammoAgs != null)} mgWeapon={(_itemMgWeapon != null)} agsWeapon={(_itemAgsWeapon != null)}");
+                Log($"weapons ready: pktmAmmo={(_ammoMg != null)} 2a72Ammo={(_ammoAgs != null)} pktmWeapon={(_itemMgWeapon != null)} 2a72Weapon={(_itemAgsWeapon != null)}");
             }
             catch (Exception e) { LogOnce("weapons-init", e); }
         }
 
         private void UpdateWeapons(float dt)
         {
+            if (_destroyed) return;
             if (_player == null || _view == null || _view.turret == null) return;
             if (!_cfg.MgWeaponEnabled.Value && !_cfg.AgsWeaponEnabled.Value) return;
             EnsureWeapons();
 
-            bool mgHeld = _cfg.MgWeaponEnabled.Value && _ammoMg != null && Input.GetMouseButton(1);
-            bool agsHeld = _cfg.AgsWeaponEnabled.Value && _ammoAgs != null && Input.GetMouseButton(0);
+            if (!IsUiCursorActive)
+            {
+                if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1))
+                {
+                    if (!_agsSelected) { _agsSelected = true; Log("weapon selected: 2A72 main gun"); }
+                }
+                else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
+                {
+                    if (_agsSelected) { _agsSelected = false; Log("weapon selected: PKTM machine gun"); }
+                }
+            }
+
+            bool hardcore = IsHardcore;
+            bool fireHeld = !IsUiCursorActive && Input.GetMouseButton(0);
+            bool mgHeld = !_agsSelected && fireHeld && _cfg.MgWeaponEnabled.Value && _ammoMg != null && (!hardcore || _mgAmmo > 0);
+            bool agsHeld = _agsSelected && fireHeld && _cfg.AgsWeaponEnabled.Value && _ammoAgs != null && (!hardcore || _agsAmmo > 0);
 
             bool snd = _cfg.WeaponSoundEnabled.Value;
             UpdateGunLoop(_mgLoopSrc, _mgTailSrc, mgHeld && snd, ref _mgWasFiring, _cfg.MgVolumeScale.Value);
@@ -1583,9 +3197,10 @@ namespace BtrDrivable
                 _mgTimer -= dt;
                 int guard = 0;
                 float interval = 60f / Mathf.Max(30f, _cfg.MgFireRateRpm.Value);
-                while (_mgTimer <= 0f && guard++ < 3)
+                while (_mgTimer <= 0f && guard++ < 3 && (!hardcore || _mgAmmo > 0))
                 {
-                    FireShot(false);
+                    if (!FireShot(false)) break;
+                    if (hardcore) _mgAmmo--;
                     _mgTimer += interval;
                 }
                 if (_mgTimer < 0f) _mgTimer = 0f;
@@ -1600,9 +3215,10 @@ namespace BtrDrivable
                 _agsTimer -= dt;
                 int guard = 0;
                 float interval = 60f / Mathf.Max(30f, _cfg.AgsFireRateRpm.Value);
-                while (_agsTimer <= 0f && guard++ < 2)
+                while (_agsTimer <= 0f && guard++ < 2 && (!hardcore || _agsAmmo > 0))
                 {
-                    FireShot(true);
+                    if (!FireShot(true)) break;
+                    if (hardcore) _agsAmmo--;
                     _agsTimer += interval;
                 }
                 if (_agsTimer < 0f) _agsTimer = 0f;
@@ -1673,7 +3289,40 @@ namespace BtrDrivable
             return true;
         }
 
-        private void FireShot(bool ags)
+        private bool TryGetAimRange(out float meters)
+        {
+            meters = 0f;
+            Camera cam = null;
+            try { cam = CameraManager.Instance != null ? CameraManager.Instance.Camera : null; } catch { }
+            if (cam == null) cam = Camera.main;
+            if (cam == null || !TryGetAimPoint(out Vector3 anchor)) return false;
+            Vector3 camPos = cam.transform.position;
+            Vector3 rayDir = anchor - camPos;
+            if (rayDir.sqrMagnitude < 0.01f) return false;
+            rayDir.Normalize();
+            const float maxDist = 2000f;
+            float best = maxDist;
+            bool any = false;
+            try
+            {
+                int n = Physics.RaycastNonAlloc(camPos, rayDir, _rayBuf, maxDist, ~0, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < n; i++)
+                {
+                    var h = _rayBuf[i];
+                    if (h.collider == null) continue;
+                    if (h.collider.transform.IsChildOf(transform)) continue;
+                    if (h.distance < 0.1f) continue;
+                    if (h.distance < best) { best = h.distance; any = true; }
+                }
+            }
+            catch { }
+            if (!any) return false;
+            Vector3 hitPoint = camPos + rayDir * best;
+            meters = Vector3.Distance(transform.position, hitPoint);
+            return true;
+        }
+
+        private bool FireShot(bool ags)
         {
             try
             {
@@ -1702,16 +3351,37 @@ namespace BtrDrivable
                     dir = (target - origin).normalized;
 
                 IBallisticsCalculator calc = EnsureCalculator();
-                if (calc == null) { LogOnce("no-ballistics", new Exception("ballistics calculator unavailable")); return; }
+                if (calc == null) { LogOnce("no-ballistics", new Exception("ballistics calculator unavailable")); return false; }
                 Ammo ammo = ags ? _ammoAgs : _ammoMg;
-                if (ammo == null) return;
+                if (ammo == null) return false;
                 string profileId = _player.ProfileId;
-                calc.Shoot(ammo, origin, dir, profileId, ags ? _itemAgsWeapon : _itemMgWeapon, 1f, 0);
+                Shot shot = null;
+                bool agsFlat = false;
+                if (ags && calc is BallisticsCalculator bc)
+                {
+                    try
+                    {
+                        shot = bc.CreateShot(ammo, origin, dir, _agsShotIndex++, profileId, _itemAgsWeapon, 1f, 0);
+                        if (shot != null && shot.TrajectoryInfo != null)
+                        {
+                            // Per-shot zero gravity: remove grenade drop only for this 2A72 round, without touching the original ammo/weapon templates.
+                            shot.TrajectoryInfo.gravity = Vector3.zero;
+                            bc.Shoot(shot);
+                            agsFlat = true;
+                        }
+                    }
+                    catch (Exception e) { LogOnce("ags-flat-shot", e); shot = null; }
+                }
+                if (shot == null)
+                    shot = calc.Shoot(ammo, origin, dir, profileId, ags ? _itemAgsWeapon : _itemMgWeapon, 1f, 0);
+                if (ags && !agsFlat && shot != null && shot.TrajectoryInfo != null)
+                    shot.TrajectoryInfo.gravity = Vector3.zero;
                 PlayGunFx(ags, origin, dir);
                 SpawnTracer(ags, origin, dir);
-                if (_cfg.VerboseLog.Value) Log($"fired {(ags ? "AGS-30" : "PKTM")} from {origin} dir {dir}");
+                if (_cfg.VerboseLog.Value) Log($"fired {(ags ? "2A72" : "PKTM")} from {origin} dir {dir}");
+                return true;
             }
-            catch (Exception e) { LogOnce("fire", e); }
+            catch (Exception e) { LogOnce("fire", e); return false; }
         }
 
         private Vector3 ClearOwnColliders(Vector3 origin, Vector3 dir)
@@ -1780,7 +3450,7 @@ namespace BtrDrivable
                 }
                 catch (Exception e) { LogOnce("ags-barrel", e); }
                 _agsMuzzleT = barrel;
-                Log("ags muzzle barrel: " + (_agsMuzzleT != null ? "found" : "NOT FOUND (fallback to MG muzzle)"));
+                Log("2A72 muzzle barrel: " + (_agsMuzzleT != null ? "found" : "NOT FOUND (fallback to PKTM muzzle)"));
 
                 try { _mgGameFlash = CreateGameMuzzleFlash("BtrDrivable_GameFlashMG", 1f); } catch (Exception e) { LogOnce("mg-game-flash", e); }
                 try { _agsGameFlash = CreateGameMuzzleFlash("BtrDrivable_GameFlashAGS", 2f); } catch (Exception e) { LogOnce("ags-game-flash", e); }
@@ -2009,9 +3679,11 @@ namespace BtrDrivable
                 if (_cfg.MuzzleFlashEnabled.Value)
                 {
                     _muzzleTimer = ags ? 0.09f : 0.05f;
+                    // Move the whole muzzle flash slightly back toward the barrel so it stays behind the scoped camera position.
+                    Vector3 flashOrigin = dir.sqrMagnitude > 1e-8f ? origin - dir.normalized * 0.35f : origin;
                     GameMuzzleFlash gameFlash = ags ? _agsGameFlash : _mgGameFlash;
-                    if (gameFlash != null) PlayGameMuzzleFlash(gameFlash, origin, dir);
-                    ShowMuzzleFlash(ags, origin, dir, gameFlash == null);
+                    if (gameFlash != null) PlayGameMuzzleFlash(gameFlash, flashOrigin, dir);
+                    ShowMuzzleFlash(ags, flashOrigin, dir, gameFlash == null);
                 }
             }
             catch (Exception e) { LogOnce("gun-fx", e); }
@@ -2534,7 +4206,7 @@ namespace BtrDrivable
             go.transform.SetParent(_tracerRoot, false);
             go.transform.localScale = new Vector3(thickness, thickness, length);
             go.SetActive(false);
-            return new TracerInstance { t = go.transform, r = r, active = false, length = length };
+            return new TracerInstance { t = go.transform, r = r, active = false, length = length, thickness = thickness };
         }
 
         private void CreateTracers()
@@ -2547,12 +4219,12 @@ namespace BtrDrivable
                 var matAgs = MakeTracerMaterial(new Color(1f, 0.12f, 0.06f));
                 for (int i = 0; i < 24; i++)
                 {
-                    var t = MakeTracerInstance("BtrTracer_MG" + i, matMg, 0.08f, 14f);
+                    var t = MakeTracerInstance("BtrTracer_MG" + i, matMg, 0.035f, 14f);
                     if (t != null) _mgTracers.Add(t);
                 }
                 for (int i = 0; i < 10; i++)
                 {
-                    var t = MakeTracerInstance("BtrTracer_AGS" + i, matAgs, 0.16f, 6f);
+                    var t = MakeTracerInstance("BtrTracer_AGS" + i, matAgs, 0.07f, 6f);
                     if (t != null) _agsTracers.Add(t);
                 }
                 if (_cfg.VerboseLog.Value) Log($"tracer pool ready: mg={_mgTracers.Count} ags={_agsTracers.Count}");
@@ -2587,15 +4259,22 @@ namespace BtrDrivable
                 tr.traveled = 0f;
                 tr.maxDist = 600f;
                 tr.active = true;
-                if (tr.t != null)
-                {
-                    tr.t.position = origin - d * (tr.length * 0.5f);
-                    tr.t.rotation = Quaternion.LookRotation(d);
-                    if (!tr.t.gameObject.activeSelf) tr.t.gameObject.SetActive(true);
-                }
+                SetTracerVisual(tr, d, 0f);
+                if (tr.t != null && !tr.t.gameObject.activeSelf) tr.t.gameObject.SetActive(true);
                 if (tr.r != null) tr.r.enabled = true;
             }
             catch (Exception e) { LogOnce("tracer-spawn", e); }
+        }
+
+        private static void SetTracerVisual(TracerInstance tr, Vector3 dir, float drawLength)
+        {
+            if (tr == null || tr.t == null) return;
+            Vector3 d = dir.sqrMagnitude > 1e-8f ? dir.normalized : Vector3.forward;
+            // The streak only trails the bullet head as far as it has actually travelled, so it never extends behind the muzzle.
+            float len = Mathf.Clamp(drawLength, 0.05f, Mathf.Max(0.05f, tr.length));
+            tr.t.localScale = new Vector3(tr.thickness, tr.thickness, len);
+            tr.t.position = tr.pos - d * (len * 0.5f);
+            tr.t.rotation = Quaternion.LookRotation(d);
         }
 
         private bool TracerSegmentHit(Vector3 origin, Vector3 dir, float dist, out float hitDist)
@@ -2603,7 +4282,9 @@ namespace BtrDrivable
             hitDist = dist;
             try
             {
-                int n = Physics.RaycastNonAlloc(origin, dir, _tracerHitBuf, dist, ~0, QueryTriggerInteraction.Ignore);
+                int mask = BallisticsCalculatorConstants.HitMask.value;
+                if (mask == 0) mask = ~0;
+                int n = Physics.RaycastNonAlloc(origin, dir, _tracerHitBuf, dist, mask, QueryTriggerInteraction.Ignore);
                 float best = dist;
                 bool any = false;
                 for (int i = 0; i < n; i++)
@@ -2620,20 +4301,27 @@ namespace BtrDrivable
             return false;
         }
 
-        private void UpdateTracers(float dt)
+        internal bool IsOwnBtrWeapon(Item item)
         {
-            UpdateTracerPool(_mgTracers, dt);
-            UpdateTracerPool(_agsTracers, dt);
+            if (item == null) return false;
+            return ReferenceEquals(item, _itemMgWeapon) || ReferenceEquals(item, _itemAgsWeapon);
         }
 
-        private void UpdateTracerPool(List<TracerInstance> pool, float dt)
+        private void UpdateTracers(float dt)
+        {
+            UpdateTracerPool(_mgTracers, dt, true);
+            // 2A72 rounds are fired with per-shot zero gravity, so their tracers must stay on the same straight line.
+            UpdateTracerPool(_agsTracers, dt, false);
+        }
+
+        private void UpdateTracerPool(List<TracerInstance> pool, float dt, bool useGravity)
         {
             Vector3 gravity = Physics.gravity;
             for (int i = 0; i < pool.Count; i++)
             {
                 var t = pool[i];
                 if (!t.active) continue;
-                t.vel += gravity * dt;
+                if (useGravity) t.vel += gravity * dt;
                 Vector3 step = t.vel * dt;
                 float stepDist = step.magnitude;
                 if (stepDist < 1e-5f) continue;
@@ -2642,11 +4330,6 @@ namespace BtrDrivable
                 {
                     t.pos += stepDir * hitDist;
                     t.active = false;
-                    if (t.t != null)
-                    {
-                        t.t.position = t.pos - stepDir * (t.length * 0.5f);
-                        t.t.rotation = Quaternion.LookRotation(stepDir);
-                    }
                     if (t.r != null) t.r.enabled = false;
                     continue;
                 }
@@ -2658,11 +4341,7 @@ namespace BtrDrivable
                     if (t.r != null) t.r.enabled = false;
                     continue;
                 }
-                if (t.t != null)
-                {
-                    t.t.position = t.pos - stepDir * (t.length * 0.5f);
-                    t.t.rotation = Quaternion.LookRotation(stepDir);
-                }
+                SetTracerVisual(t, stepDir, t.traveled);
             }
         }
 
@@ -2689,6 +4368,558 @@ namespace BtrDrivable
             catch (Exception e) { LogOnce("unsub-btr-events", e); }
         }
 
+        internal bool IsBoardedCompanion(Player p)
+        {
+            if (p == null) return false;
+            for (int i = 0; i < _pitCompanions.Count; i++)
+            {
+                var c = _pitCompanions[i];
+                if (c != null && (c.Boarded || c.Entering || c.Exiting) && ReferenceEquals(c.Player, p)) return true;
+            }
+            return false;
+        }
+
+        private bool IsPitCompanion(Player p)
+        {
+            if (p == null) return false;
+            for (int i = 0; i < _pitCompanions.Count; i++)
+            {
+                var c = _pitCompanions[i];
+                if (c != null && ReferenceEquals(c.Player, p)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsPlayerAliveSafe(Player p)
+        {
+            try { return p != null && p.HealthController != null && p.HealthController.IsAlive; }
+            catch { return false; }
+        }
+
+        private void UpdatePitCompanions(float dt)
+        {
+            if (_mode != BtrMode.Occupied || _player == null) return;
+            if (Time.time >= _nextPitScanAt)
+            {
+                _nextPitScanAt = Time.time + 1.5f;
+                var found = PitTeamBridge.GetFollowersOf(_player);
+                for (int i = 0; i < found.Count; i++)
+                {
+                    var h = found[i];
+                    if (h == null || h.Bot == null || h.Player == null) continue;
+                    bool exists = false;
+                    for (int j = 0; j < _pitCompanions.Count; j++)
+                    {
+                        var e = _pitCompanions[j];
+                        if (e != null && (ReferenceEquals(e.Player, h.Player) || ReferenceEquals(e.Bot, h.Bot))) { exists = true; break; }
+                    }
+                    if (exists) continue;
+                    var state = new PitCompanionState
+                    {
+                        Follower = h.Raw,
+                        Bot = h.Bot,
+                        Player = h.Player,
+                        Slot = _pitCompanions.Count % CompanionSeatLocal.Length,
+                        ApproachIndex = _pitApproachCounter++ % 9,
+                        StartedAt = Time.time
+                    };
+                    _pitCompanions.Add(state);
+                    Log("pit teammate approaching BTR: " + SafePlayerName(h.Player));
+                }
+            }
+            if (_pitCompanions.Count == 0) return;
+
+            BTRSide side = _side ?? ChooseSide(_player.Position);
+            Vector3 door = CompanionDoorPoint(side);
+            bool anyUnboarded = false;
+            bool anyNearDoor = false;
+            for (int i = _pitCompanions.Count - 1; i >= 0; i--)
+            {
+                var c = _pitCompanions[i];
+                if (c == null) { _pitCompanions.RemoveAt(i); continue; }
+                if (c.Boarded)
+                {
+                    EnforcePitCompanionSeated(c);
+                    continue;
+                }
+                if (c.Entering || c.Exiting)
+                {
+                    anyUnboarded = true;
+                    anyNearDoor = true;
+                    continue;
+                }
+                if (c.Bot == null || c.Player == null || c.Bot.IsDead || !IsPlayerAliveSafe(c.Player))
+                {
+                    _pitCompanions.RemoveAt(i);
+                    continue;
+                }
+
+                float distToDoor = Vector3.Distance(c.Bot.Position, door);
+                if (distToDoor <= CompanionBoardDistance)
+                {
+                    StartPitCompanionEnter(c, side);
+                    anyUnboarded = true;
+                    anyNearDoor = true;
+                    continue;
+                }
+
+                anyUnboarded = true;
+                if (distToDoor < 14f) anyNearDoor = true;
+                if ((c.Bot.Position - transform.position).sqrMagnitude > 3600f)
+                {
+                    PitTeamBridge.SetRegroup(c.Follower, 3f, true);
+                    _pitCompanions.RemoveAt(i);
+                    continue;
+                }
+
+                if (Time.time < c.NextOrderAt) continue;
+                Vector3 target = CompanionOutsidePoint(side, c.ApproachIndex, false);
+                bool movingTo = PitTeamBridge.IsMovingToPoint(c.Follower, out Vector3 activeTarget);
+                bool targetMoved = (activeTarget - target).sqrMagnitude > 2.25f || (c.LastTarget - target).sqrMagnitude > 2.25f;
+                if (!movingTo || targetMoved)
+                {
+                    PitTeamBridge.SetMoveToPoint(c.Follower, target, 120f);
+                    c.LastTarget = target;
+                    c.NextOrderAt = Time.time + 0.75f;
+                }
+                else
+                {
+                    c.NextOrderAt = Time.time + 0.4f;
+                }
+            }
+
+            if (side != null)
+            {
+                if (!_pitDoorOpened && anyUnboarded && anyNearDoor)
+                {
+                    try { side.UseDoor(true); _pitDoorOpened = true; } catch { }
+                }
+                else if (_pitDoorOpened && !anyUnboarded)
+                {
+                    try { side.UseDoor(false); _pitDoorOpened = false; } catch { }
+                }
+            }
+        }
+
+        private static string SafePlayerName(Player p)
+        {
+            try { return p != null ? p.Profile.Nickname : "?"; } catch { return "?"; }
+        }
+
+        private Vector3 CompanionDoorPoint(BTRSide side)
+        {
+            Vector3 door = transform.position;
+            try
+            {
+                if (side != null && side._startPoint != null) door = SideDoorAnchor(side);
+            }
+            catch { }
+            try
+            {
+                if (RaycastWorld(door + Vector3.up * 1.2f, Vector3.down, 5f, out RaycastHit hit)) door.y = hit.point.y;
+            }
+            catch { }
+            return door;
+        }
+
+        private Vector3 CompanionOutsidePoint(BTRSide side, int index, bool exit)
+        {
+            Vector3 door = CompanionDoorPoint(side);
+            Vector3 outward = door - transform.position;
+            outward.y = 0f;
+            if (outward.sqrMagnitude < 0.04f) outward = transform.right;
+            else outward.Normalize();
+            Vector3 lateral = Vector3.Cross(Vector3.up, outward);
+            if (lateral.sqrMagnitude < 1e-4f) lateral = transform.right;
+            else lateral.Normalize();
+            int lateralSlot = (index % 3) - 1;
+            int row = index / 3;
+            float radial = (exit ? 1.6f : 1.9f) + row * 0.55f;
+            Vector3 p = door + outward * radial + lateral * (lateralSlot * 0.9f);
+            if (RaycastWorld(p + Vector3.up * 2.2f, Vector3.down, 6f, out RaycastHit hit))
+                p = new Vector3(p.x, hit.point.y, p.z);
+            try
+            {
+                if (NavMesh.SamplePosition(p, out NavMeshHit nm, 3.5f, NavMesh.AllAreas)) p = nm.position;
+            }
+            catch { }
+            return p;
+        }
+
+        private Transform GetCompanionSeat(int slot)
+        {
+            if (_companionSeatRoot == null || _companionSeats == null)
+            {
+                var rootGo = new GameObject("BtrDrivable_CompanionSeats");
+                rootGo.transform.SetParent(transform, false);
+                rootGo.transform.localPosition = Vector3.zero;
+                rootGo.transform.localRotation = Quaternion.identity;
+                _companionSeatRoot = rootGo.transform;
+                _companionSeats = new Transform[CompanionSeatLocal.Length];
+                for (int i = 0; i < CompanionSeatLocal.Length; i++)
+                {
+                    var go = new GameObject("CompanionSeat" + i);
+                    go.transform.SetParent(_companionSeatRoot, false);
+                    go.transform.localPosition = CompanionSeatLocal[i];
+                    go.transform.localRotation = Quaternion.identity;
+                    _companionSeats[i] = go.transform;
+                }
+            }
+            if (slot < 0 || slot >= _companionSeats.Length) slot = 0;
+            return _companionSeats[slot];
+        }
+
+        private void EnforcePitCompanionSeated(PitCompanionState c)
+        {
+            if (c == null || c.Player == null) return;
+            try
+            {
+                if (c.Bot != null && c.Bot.BotState != EBotState.NonActive)
+                    c.Bot.BotState = EBotState.NonActive;
+            }
+            catch { }
+            try
+            {
+                var t = c.Player.Transform.Original;
+                if (t != null && c.SeatAnchor != null &&
+                    (t.parent != c.SeatAnchor || t.localPosition.sqrMagnitude > 0.0004f))
+                {
+                    t.parent = c.SeatAnchor;
+                    t.localPosition = Vector3.zero;
+                    t.localRotation = Quaternion.identity;
+                }
+            }
+            catch { }
+        }
+
+        private void EnablePitCompanionProtection(PitCompanionState c)
+        {
+            if (c == null || c.Player == null || c.HasProtection) return;
+            try
+            {
+                var hc = c.Player.HealthController;
+                if (hc != null)
+                {
+                    c.ProtectedHc = hc;
+                    c.SavedDamageCoeff = hc.DamageCoeff;
+                    c.HasProtection = TrySetDamageCoeff(hc, 0f);
+                }
+            }
+            catch { }
+        }
+
+        private void RestorePitCompanionProtection(PitCompanionState c)
+        {
+            if (c == null) return;
+            if (c.HasProtection && c.ProtectedHc != null)
+            {
+                try { TrySetDamageCoeff(c.ProtectedHc, c.SavedDamageCoeff); } catch { }
+            }
+            c.HasProtection = false;
+            c.ProtectedHc = null;
+        }
+
+        private void HidePitCompanionVisuals(PitCompanionState c)
+        {
+            if (c == null || c.Player == null) return;
+            try
+            {
+                c.HiddenRenderers.Clear();
+                _companionRendererBuf.Clear();
+                c.Player.GetComponentsInChildren(true, _companionRendererBuf);
+                for (int i = 0; i < _companionRendererBuf.Count; i++)
+                {
+                    var r = _companionRendererBuf[i];
+                    if (r != null && r.enabled) { r.enabled = false; c.HiddenRenderers.Add(r); }
+                }
+            }
+            catch { }
+            try
+            {
+                c.DisabledColliders.Clear();
+                var bones = c.Player.PlayerBones;
+                if (bones != null)
+                {
+                    var parts = bones.BodyPartColliders;
+                    if (parts != null)
+                    {
+                        for (int i = 0; i < parts.Length; i++)
+                        {
+                            var col = parts[i] != null ? parts[i].Collider : null;
+                            if (col != null && col.enabled) { col.enabled = false; c.DisabledColliders.Add(col); }
+                        }
+                    }
+                    var plates = bones.ArmorPlateColliders;
+                    if (plates != null)
+                    {
+                        for (int i = 0; i < plates.Length; i++)
+                        {
+                            var col = plates[i] != null ? plates[i].Collider : null;
+                            if (col != null && col.enabled) { col.enabled = false; c.DisabledColliders.Add(col); }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void RestorePitCompanionRenderers(PitCompanionState c)
+        {
+            if (c == null) return;
+            for (int i = 0; i < c.HiddenRenderers.Count; i++)
+            {
+                var r = c.HiddenRenderers[i];
+                if (r != null) r.enabled = true;
+            }
+            c.HiddenRenderers.Clear();
+        }
+
+        private void RestorePitCompanionColliders(PitCompanionState c)
+        {
+            if (c == null) return;
+            for (int i = 0; i < c.DisabledColliders.Count; i++)
+            {
+                var col = c.DisabledColliders[i];
+                if (col != null) col.enabled = true;
+            }
+            c.DisabledColliders.Clear();
+        }
+
+        private void AttachPitCompanionToSeat(PitCompanionState c)
+        {
+            if (c == null || c.Player == null) return;
+            c.SeatAnchor = GetCompanionSeat(c.Slot);
+            var t = c.Player.Transform.Original;
+            if (t != null && c.SeatAnchor != null)
+            {
+                t.parent = c.SeatAnchor;
+                t.localPosition = Vector3.zero;
+                t.localRotation = Quaternion.identity;
+            }
+            else if (c.SeatAnchor != null)
+            {
+                try { c.Player.Teleport(c.SeatAnchor.position); } catch { }
+            }
+        }
+
+        private void StartPitCompanionEnter(PitCompanionState c, BTRSide side)
+        {
+            if (c == null || c.Player == null || c.Bot == null || c.Boarded || c.Entering || c.Exiting) return;
+            c.Entering = true;
+            c.CancelEnter = false;
+            c.Routine = StartCoroutine(PitCompanionEnterRoutine(c, side));
+        }
+
+        private IEnumerator PitCompanionEnterRoutine(PitCompanionState c, BTRSide side)
+        {
+            Player p = c != null ? c.Player : null;
+            BotOwner bot = c != null ? c.Bot : null;
+            if (p == null || bot == null) { if (c != null) { c.Entering = false; c.Routine = null; } yield break; }
+            try { bot.StopMove(); } catch { }
+            try { bot.BotState = EBotState.NonActive; } catch { }
+            try { p.MovementContext.IsAxesIgnored = true; } catch { }
+            try { if (p.CharacterController is SimpleCharacterController scc) scc.IsMoveIgnored = true; } catch { }
+            try { p.BtrState = EPlayerBtrState.GoIn; } catch { }
+            try { p.HideWeapon(); } catch { }
+            EnablePitCompanionProtection(c);
+
+            try
+            {
+                if (side != null && side._startPoint != null)
+                {
+                    side.UseDoor(true);
+                    Vector3 door = CompanionDoorPoint(side);
+                    AttachAt(p, side._startPoint, door);
+                    p.Teleport(door);
+                }
+            }
+            catch { }
+            try
+            {
+                var anim = p.MovementContext.PlayerAnimator;
+                anim.SetBtrLayerEnabled(true);
+                anim.SetBtrGoIn(false);
+            }
+            catch { }
+
+            float dur = Mathf.Max(0.2f, _view != null ? _view._goInDurationMs / 1000f : 1.2f);
+            float end = Time.time + dur;
+            while (Time.time < end)
+            {
+                if (c.Player == null || c.Bot == null || c.Bot.IsDead) break;
+                yield return null;
+            }
+            if (c.Player == null || c.Bot == null) { c.Entering = false; c.Routine = null; yield break; }
+
+            try
+            {
+                p.BtrState = EPlayerBtrState.Inside;
+                AttachPitCompanionToSeat(c);
+                HidePitCompanionVisuals(c);
+                c.Entering = false;
+                c.Boarded = true;
+                c.Routine = null;
+                Log("pit teammate boarded BTR: " + SafePlayerName(p));
+            }
+            catch (Exception e)
+            {
+                LogOnce("pit-board", e);
+                c.Entering = false;
+                c.Routine = null;
+                yield break;
+            }
+
+            if (c.CancelEnter)
+            {
+                c.CancelEnter = false;
+                StartPitCompanionExit(c, side);
+            }
+        }
+
+        private void StartPitCompanionExit(PitCompanionState c, BTRSide side)
+        {
+            if (c == null || c.Exiting) return;
+            c.Entering = false;
+            c.Boarded = false;
+            c.Exiting = true;
+            c.CancelEnter = false;
+            _pitExitingCount++;
+            _pitExitInProgress = true;
+            c.Routine = StartCoroutine(PitCompanionExitRoutine(c, side));
+        }
+
+        private IEnumerator PitCompanionExitRoutine(PitCompanionState c, BTRSide side)
+        {
+            Player p = c != null ? c.Player : null;
+            BotOwner bot = c != null ? c.Bot : null;
+            if (p != null)
+            {
+                try { p.BtrState = EPlayerBtrState.GoOut; } catch { }
+                RestorePitCompanionRenderers(c);
+                try
+                {
+                    if (side != null && side._startPoint != null)
+                    {
+                        side.UseDoor(true);
+                        Vector3 door = CompanionDoorPoint(side);
+                        AttachAt(p, side._startPoint, door);
+                        p.Teleport(door);
+                    }
+                }
+                catch { }
+                try { p.MovementContext.PlayerAnimator.SetBtrGoOut(false); } catch { }
+                float dur = Mathf.Max(0.2f, _view != null ? _view._goOutDurationMs / 1000f : 1.2f);
+                float end = Time.time + dur;
+                while (Time.time < end)
+                {
+                    if (p == null || bot == null || bot.IsDead) break;
+                    yield return null;
+                }
+                FinishPitCompanionExit(c, side, true);
+            }
+            else
+            {
+                if (c != null) { c.Exiting = false; c.Routine = null; }
+                _pitExitingCount = Mathf.Max(0, _pitExitingCount - 1);
+            }
+        }
+
+        private void FinishPitCompanionExit(PitCompanionState c, BTRSide side, bool decrementCounter)
+        {
+            if (c == null) return;
+            Player p = c.Player;
+            BotOwner bot = c.Bot;
+            if (p != null)
+            {
+                try { p.MovementContext.PlayerAnimator.SetBtrLayerEnabled(false); } catch { }
+                Vector3 outPos = CompanionOutsidePoint(side, c.ApproachIndex, true);
+                var t = p.Transform.Original;
+                if (t != null) t.parent = null;
+                try { p.Teleport(outPos); } catch { if (t != null) t.position = outPos; }
+                RestorePitCompanionRenderers(c);
+                RestorePitCompanionColliders(c);
+                RestorePitCompanionProtection(c);
+                try { p.BtrState = EPlayerBtrState.Outside; } catch { }
+                try { p.MovementContext.IsAxesIgnored = false; } catch { }
+                try { if (p.CharacterController is SimpleCharacterController scc) scc.IsMoveIgnored = false; } catch { }
+                try { p.RevealWeapon(); } catch { }
+            }
+            if (bot != null)
+            {
+                try { bot.BotState = EBotState.Active; } catch { }
+                try { bot.MovementResume(); } catch { }
+            }
+            if (c.Follower != null) PitTeamBridge.SetRegroup(c.Follower, 4f, true);
+            c.Boarded = false;
+            c.Entering = false;
+            c.Exiting = false;
+            c.CancelEnter = false;
+            c.Routine = null;
+            if (p != null) Log("pit teammate exited BTR: " + SafePlayerName(p));
+            _pitCompanions.Remove(c);
+            if (decrementCounter) _pitExitingCount = Mathf.Max(0, _pitExitingCount - 1);
+            _pitExitInProgress = HasActivePitCompanionExit();
+        }
+
+        private void BeginPitCompanionsExit(BTRSide side)
+        {
+            if (_pitCompanions.Count == 0) { _pitExitInProgress = false; return; }
+            _pitExitInProgress = true;
+            for (int i = _pitCompanions.Count - 1; i >= 0; i--)
+            {
+                var c = _pitCompanions[i];
+                if (c == null) { _pitCompanions.RemoveAt(i); continue; }
+                if (c.Exiting) continue;
+                if (c.Boarded) StartPitCompanionExit(c, side);
+                else if (c.Entering) c.CancelEnter = true;
+                else
+                {
+                    if (c.Follower != null) PitTeamBridge.SetRegroup(c.Follower, 3f, true);
+                    _pitCompanions.RemoveAt(i);
+                }
+            }
+        }
+
+        private bool HasActivePitCompanionExit()
+        {
+            if (_pitExitingCount > 0) return true;
+            for (int i = 0; i < _pitCompanions.Count; i++)
+            {
+                var c = _pitCompanions[i];
+                if (c != null && (c.Entering || c.Exiting)) return true;
+            }
+            return false;
+        }
+
+        private void StopPitCompanionRoutine(PitCompanionState c)
+        {
+            if (c == null || c.Routine == null) return;
+            try { StopCoroutine(c.Routine); } catch { }
+            c.Routine = null;
+        }
+
+        private void ReleasePitCompanionsImmediate(BTRSide side)
+        {
+            if (_pitCompanions.Count > 0)
+            {
+                for (int i = _pitCompanions.Count - 1; i >= 0; i--)
+                {
+                    var c = _pitCompanions[i];
+                    if (c == null) continue;
+                    if (c.Boarded || c.Entering || c.Exiting)
+                    {
+                        StopPitCompanionRoutine(c);
+                        FinishPitCompanionExit(c, side, false);
+                    }
+                    else if (c.Follower != null) PitTeamBridge.SetRegroup(c.Follower, 3f, true);
+                }
+                _pitCompanions.Clear();
+            }
+            _pitExitingCount = 0;
+            _pitExitInProgress = false;
+            _pitDoorOpened = false;
+        }
+
         private void UpdatePedestrianHits()
         {
             if (_view == null) return;
@@ -2702,6 +4933,7 @@ namespace BtrDrivable
             {
                 var p = list[i];
                 if (p == null || p == _player || p.IsYourPlayer) continue;
+                if (IsPitCompanion(p)) continue;
                 bool alive = false;
                 try { alive = p.HealthController != null && p.HealthController.IsAlive; } catch { }
                 if (!alive) continue;
@@ -2719,7 +4951,16 @@ namespace BtrDrivable
             {
                 var bones = p.PlayerBones;
                 var parts = bones != null ? bones.BodyPartColliders : null;
-                if (parts == null) return;
+                if (parts == null || _player == null) return;
+                if (_runOverBridge == null || !ReferenceEquals(_runOverBridge.iPlayer, _player))
+                {
+                    try
+                    {
+                        var gw = Singleton<GameWorld>.Instance;
+                        _runOverBridge = gw != null ? gw.GetAlivePlayerBridgeByProfileID(_player.ProfileId) : null;
+                    }
+                    catch { _runOverBridge = null; }
+                }
                 bool hit = false;
                 for (int i = 0; i < parts.Length; i++)
                 {
@@ -2738,6 +4979,7 @@ namespace BtrDrivable
                         HitNormal = Vector3.zero,
                         HitPoint = part.Collider != null ? part.Collider.transform.position : p.Position,
                         HittedBallisticCollider = part,
+                        Player = _runOverBridge,
                         IsForwardHit = true
                     };
                     part.ApplyHit(di, ShotId.EMPTY_SHOT_ID);
@@ -2981,23 +5223,65 @@ namespace BtrDrivable
             _crashSource.maxDistance = 90f;
             _crashSource.rolloffMode = AudioRolloffMode.Linear;
             _crashSource.playOnAwake = false;
+
+            var crashClips = new List<AudioClip>();
+            string[] impactFiles =
+            {
+                "btr_movement_suspension_impact_outdoor_01.wav",
+                "btr_movement_suspension_impact_outdoor_03.wav",
+                "btr_movement_suspension_impact_outdoor_04.wav"
+            };
+            for (int i = 0; i < impactFiles.Length; i++)
+            {
+                var c = LoadOriginalClip(impactFiles[i]);
+                if (c != null) crashClips.Add(c);
+            }
+            _crashClips = crashClips.ToArray();
         }
 
         private void PlayCrashSound(float strength)
         {
             try
             {
-                if (_crashSource == null || _sound == null) return;
+                if (_crashSource == null) return;
                 AudioClip clip = null;
-                try
+                if (_crashClips != null && _crashClips.Length > 0)
+                    clip = _crashClips[UnityEngine.Random.Range(0, _crashClips.Length)];
+                if (clip == null && _sound != null)
                 {
-                    var susp = _sound._suspensionController;
-                    if (susp != null) clip = susp.GetImpactClip();
+                    try
+                    {
+                        var susp = _sound._suspensionController;
+                        if (susp == null) susp = _sound.GetComponentInChildren<SoundSuspensionController>(true);
+                        if (susp != null) clip = susp.GetImpactClip();
+                    }
+                    catch { }
                 }
-                catch { }
-                if (clip == null) return;
-                _crashSource.pitch = UnityEngine.Random.Range(0.65f, 0.85f);
-                _crashSource.PlayOneShot(clip, Mathf.Clamp(0.35f + strength * 0.75f, 0.2f, 1f));
+                if (clip == null)
+                {
+                    LogOnce("crash-sound-clip", new Exception("no BTR impact clip available"));
+                    return;
+                }
+                if (_crashSource.outputAudioMixerGroup == null)
+                {
+                    try
+                    {
+                        if (MonoBehaviourSingleton<BetterAudio>.Instantiated)
+                        {
+                            var mixer = MonoBehaviourSingleton<BetterAudio>.Instance.VehicleOutMixer;
+                            if (mixer != null) _crashSource.outputAudioMixerGroup = mixer;
+                        }
+                    }
+                    catch { }
+                }
+                float volume = Mathf.Clamp(0.6f + strength * 0.4f, 0.6f, 1f);
+                _crashSource.pitch = UnityEngine.Random.Range(0.85f, 1.05f);
+                _crashSource.PlayOneShot(clip, volume);
+                if (!_crashSoundLogged)
+                {
+                    _crashSoundLogged = true;
+                    Log($"crash sound played: {clip.name} vol={volume:0.00} pitch={_crashSource.pitch:0.00}");
+                }
             }
             catch (Exception e) { LogOnce("crash-sound", e); }
         }
@@ -3139,8 +5423,31 @@ namespace BtrDrivable
             if (dt <= 0f) dt = Time.deltaTime;
             if (dt <= 0f) dt = 0.016f;
 
-            float dist = Mathf.Max(2f, _cfg.CameraDistance.Value);
-            float camH = _cfg.CameraHeight.Value;
+            if (_scopeViewActive && _agsMuzzleT != null)
+            {
+                Vector3 gunFwd = _agsMuzzleT.up;
+                if (gunFwd.sqrMagnitude > 1e-6f)
+                {
+                    gunFwd.Normalize();
+                    Vector3 muzzleTip = _agsMuzzleT.TransformPoint(0f, BarrelLength, 0f);
+                    Vector3 gunOrigin = muzzleTip;
+                    if (_cfg != null) gunOrigin += transform.up * _cfg.AgsMuzzleVerticalOffset.Value;
+                    float zeroDist = _cfg != null ? Mathf.Clamp(_cfg.CrosshairZeroDistance.Value, 10f, 500f) : 50f;
+                    Vector3 scopeAnchor = gunOrigin + gunFwd * zeroDist;
+                    Vector3 scopePos = muzzleTip + transform.up * ScopeCameraHeightAboveBarrel + gunFwd * ScopeCameraForwardOffset;
+                    Vector3 scopeUp = transform.up;
+                    if (Mathf.Abs(Vector3.Dot(scopeUp, gunFwd)) > 0.98f) scopeUp = transform.right;
+                    Vector3 lookDir = scopeAnchor - scopePos;
+                    if (lookDir.sqrMagnitude < 0.01f) lookDir = gunFwd;
+                    Quaternion scopeRot = Quaternion.LookRotation(lookDir.normalized, scopeUp);
+                    cam.SetPositionAndRotation(scopePos, scopeRot);
+                    UpdateChaseCameraFov(cam, dt);
+                    return;
+                }
+            }
+
+            float dist = Mathf.Max(4.5f, _cfg.CameraDistance.Value);
+            float camH = Mathf.Clamp(_cfg.CameraHeight.Value, 1.5f, 12f);
             float aimH = _cfg.CameraAimHeight.Value;
 
             Vector3 pivot = transform.position;
@@ -3186,20 +5493,24 @@ namespace BtrDrivable
                 finalRot = rot * Quaternion.Euler(ny * _impactShake * 45f, nx * _impactShake * 35f, nz * _impactShake * 25f);
             }
             cam.SetPositionAndRotation(finalPos, finalRot);
+            UpdateChaseCameraFov(cam, dt);
+        }
 
-            if (_cfg.ZoomEnabled.Value)
+        private void UpdateChaseCameraFov(Transform cam, float dt)
+        {
+            var camComp = cam != null ? cam.GetComponent<Camera>() : null;
+            if (camComp == null) return;
+            if (_nativeFov <= 1f) _nativeFov = camComp.fieldOfView > 1f ? camComp.fieldOfView : 60f;
+            _baseFov = Mathf.Clamp(_cfg.CameraFov.Value, 35f, 110f);
+            float targetFov = _baseFov;
+            if (_cfg.ZoomEnabled.Value && _scopeViewActive)
             {
-                var camComp = cam.GetComponent<Camera>();
-                if (camComp != null)
-                {
-                    if (_baseFov <= 1f) _baseFov = camComp.fieldOfView > 1f ? camComp.fieldOfView : 60f;
-                    float minFactor = Mathf.Clamp(_cfg.ZoomFactorMin.Value, 0.05f, 1f);
-                    float targetFov = Mathf.Lerp(_baseFov, _baseFov * minFactor, Mathf.Clamp01(_zoom));
-                    if (_currentFov <= 1f) _currentFov = targetFov;
-                    _currentFov = Mathf.Lerp(_currentFov, targetFov, Mathf.Clamp01(1f - Mathf.Exp(-14f * dt)));
-                    camComp.fieldOfView = _currentFov;
-                }
+                float minFactor = Mathf.Clamp(_cfg.ZoomFactorMin.Value, 0.05f, 1f);
+                targetFov = Mathf.Lerp(_baseFov, _baseFov * minFactor, Mathf.Clamp01(_zoom));
             }
+            if (_currentFov <= 1f) _currentFov = targetFov;
+            _currentFov = Mathf.Lerp(_currentFov, targetFov, Mathf.Clamp01(1f - Mathf.Exp(-14f * dt)));
+            camComp.fieldOfView = _currentFov;
         }
 
         private void RestoreCameraZoom(Player player = null)
@@ -3207,22 +5518,24 @@ namespace BtrDrivable
             try
             {
                 var p = player != null ? player : (_player != null ? _player : GamePlayerOwner.MyPlayer);
-                if (p != null && _baseFov > 1f)
+                float restoreFov = _nativeFov > 1f ? _nativeFov : _baseFov;
+                if (p != null && restoreFov > 1f)
                 {
                     var pcc = p.GetComponent<PlayerCameraController>();
                     var cam = pcc != null ? pcc.Camera : null;
-                    if (cam != null) cam.fieldOfView = _baseFov;
+                    if (cam != null) cam.fieldOfView = restoreFov;
                 }
             }
             catch { }
             _zoom = 0f;
             _baseFov = 0f;
             _currentFov = 0f;
+            _nativeFov = 0f;
         }
 
         public bool CanEnter(Player player)
         {
-            if (_mode != BtrMode.Parked || player == null) return false;
+            if (_mode != BtrMode.Parked || _destroyed || player == null) return false;
             if (player.BtrState != EPlayerBtrState.Outside) return false;
             return InEnterRange(player);
         }
@@ -3236,7 +5549,7 @@ namespace BtrDrivable
 
         public void BeginEnter(Player player)
         {
-            if (_mode != BtrMode.Parked || player == null) return;
+            if (_mode != BtrMode.Parked || _destroyed || player == null) return;
             StartCoroutine(EnterRoutine(player));
         }
 
@@ -3398,11 +5711,18 @@ namespace BtrDrivable
                 _hideScanTimer = 0.5f;
 
                 _camYaw = FlatVehicleYaw() + _turretYaw;
-                _camPitch = Mathf.Clamp(_turretPitch, _cfg.CameraPitchMin.Value, _cfg.CameraPitchMax.Value);
+                _camPitch = Mathf.Clamp(_turretPitch,
+                    Mathf.Min(_cfg.CameraPitchMin.Value, -TurretMaxElevation),
+                    Mathf.Max(_cfg.CameraPitchMax.Value, TurretMaxDepression));
+                _aiming = false;
+                _scopeViewActive = false;
+                _scopeFadeIn = false;
+                _scopeFade = 0f;
                 _camPosInit = false;
-                _zoom = 0f;
+                _zoom = DefaultAimZoom;
                 _baseFov = 0f;
                 _currentFov = 0f;
+                _nativeFov = 0f;
                 _suspVelY = 0f;
                 _useLookFallback = false;
                 _mouseAxisZeroTimer = 0f;
@@ -3414,6 +5734,13 @@ namespace BtrDrivable
                 _visionMode = 0;
                 if (startVision == 0) SetVisionMode(0);
                 else SetVisionMode(startVision);
+
+                _pitCompanions.Clear();
+                _pitDoorOpened = false;
+                _pitApproachCounter = 0;
+                _pitExitingCount = 0;
+                _pitExitInProgress = false;
+                _nextPitScanAt = 0f;
             }
             catch (Exception e)
             {
@@ -3428,6 +5755,11 @@ namespace BtrDrivable
         private IEnumerator ExitRoutine()
         {
             _mode = BtrMode.Exiting;
+            _aiming = false;
+            _scopeViewActive = false;
+            _scopeFadeIn = false;
+            _scopeFade = 0f;
+            try { RefreshVisionForScope(); } catch { }
             _speed = 0f;
             StopGunSounds();
             var player = _player;
@@ -3519,6 +5851,11 @@ namespace BtrDrivable
                 }
             }
 
+            // Teammates wait until the player's own exit animation has finished, then start their exit animations.
+            BeginPitCompanionsExit(side);
+            float compEnd = Time.time + Mathf.Max(0.5f, _view != null ? (_view._goInDurationMs + _view._goOutDurationMs) / 1000f : 2f) + 2.5f;
+            while (Time.time < compEnd && HasActivePitCompanionExit()) yield return null;
+            ReleasePitCompanionsImmediate(side);
             try { if (side != null) side.UseDoor(false); } catch { }
 
             _view.BtrState = EBtrState.Stop;
@@ -3673,6 +6010,7 @@ namespace BtrDrivable
                 }
             }
             catch (Exception e) { BtrDrivablePlugin.Log.LogWarning("[Btr] force eject: " + e.Message); }
+            try { ReleasePitCompanionsImmediate(_side); } catch { }
             try { if (_side != null) _side.UseDoor(false); } catch { }
             try { if (_view != null) _view.BtrState = EBtrState.Stop; } catch { }
             _mode = BtrMode.Parked;
@@ -3681,6 +6019,8 @@ namespace BtrDrivable
         internal void HandleRaidEnd()
         {
             StopGunSounds();
+            try { ReleasePitCompanionsImmediate(_side); } catch { }
+            _pitCompanions.Clear();
             var p = _player;
             _player = null;
             RestorePlayerBody();

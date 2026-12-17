@@ -14,6 +14,7 @@ namespace BtrDrivable
         // Keys (configurable)
         public readonly ConfigEntry<KeyCode> HeadlightsKey;
         public readonly ConfigEntry<KeyCode> HornKey;
+        public readonly ConfigEntry<KeyCode> RefuelKey;
         public readonly ConfigEntry<KeyCode> VisionKey;
         public readonly ConfigEntry<KeyCode> HandbrakeKey;
         public readonly ConfigEntry<KeyCode> TurretLeftKey;
@@ -26,6 +27,27 @@ namespace BtrDrivable
         public readonly ConfigEntry<string> CrosshairColor;
         public readonly ConfigEntry<float> CrosshairOpacity;
         public readonly ConfigEntry<float> CrosshairZeroDistance;
+
+        // Camera (configurable)
+        public readonly ConfigEntry<float> CameraDistance;
+        public readonly ConfigEntry<float> CameraHeight;
+        public readonly ConfigEntry<float> CameraFov;
+
+        // HUD (configurable)
+        public readonly ConfigEntry<bool> ShowHud;
+        public readonly ConfigEntry<float> HudPosX;
+        public readonly ConfigEntry<float> HudPosY;
+
+        // Gameplay (configurable)
+        public readonly ConfigEntry<bool> HardcoreMode;
+        public readonly ConfigEntry<float> VehicleHealth;
+        public readonly ConfigEntry<float> FuelCapacity;
+        public readonly ConfigEntry<int> AgsAmmoLimit;
+        public readonly ConfigEntry<int> MgAmmoLimit;
+
+        // Turret (configurable)
+        public readonly ConfigEntry<float> TurretElevation;
+        public readonly ConfigEntry<float> TurretDepression;
 
         // Internal fixed values (not exposed in config)
         public readonly FixedValue<string> Skin = new FixedValue<string>("Cleare");
@@ -52,14 +74,12 @@ namespace BtrDrivable
         public readonly FixedValue<float> SeatOffsetY = new FixedValue<float>(1.95f);
         public readonly FixedValue<float> SeatOffsetZ = new FixedValue<float>(1.15f);
 
-        public readonly FixedValue<float> CameraDistance = new FixedValue<float>(6f);
-        public readonly FixedValue<float> CameraHeight = new FixedValue<float>(4.6f);
         public readonly FixedValue<float> CameraAimHeight = new FixedValue<float>(2.3f);
         public readonly FixedValue<float> CameraPitch = new FixedValue<float>(8f);
         public readonly FixedValue<float> CameraPosSmooth = new FixedValue<float>(12f);
         public readonly FixedValue<float> CameraMouseSensitivity = new FixedValue<float>(2.2f);
         public readonly FixedValue<bool> ZoomEnabled = new FixedValue<bool>(true);
-        public readonly FixedValue<float> ZoomFactorMin = new FixedValue<float>(0.35f);
+        public readonly FixedValue<float> ZoomFactorMin = new FixedValue<float>(0.08f);
         public readonly FixedValue<float> ZoomStep = new FixedValue<float>(0.1f);
         public readonly FixedValue<float> ZoomSensitivityScale = new FixedValue<float>(1f);
         public readonly FixedValue<float> CameraPitchMin = new FixedValue<float>(-22f);
@@ -101,7 +121,8 @@ namespace BtrDrivable
             const string k = "1. Keys";
             HeadlightsKey = f.Bind(k, "HeadlightsKey", KeyCode.L, "Toggle the headlights while driving.");
             HornKey = f.Bind(k, "HornKey", KeyCode.H, "Sound the BTR air horn.");
-            VisionKey = f.Bind(k, "VisionKey", KeyCode.N, "Cycle the optics: Off -> Night vision -> Thermal imaging -> Off.");
+            RefuelKey = f.Bind(k, "RefuelKey", KeyCode.R, "Hold to refuel from fuel canisters in your inventory.");
+            VisionKey = f.Bind(k, "VisionKey", KeyCode.N, "Cycle the optics: Off -> Night vision -> Thermal imaging -> Off (effective only while scoped).");
             HandbrakeKey = f.Bind(k, "HandbrakeKey", KeyCode.Space, "Hold to brake hard.");
             TurretLeftKey = f.Bind(k, "TurretLeftKey", KeyCode.LeftArrow, "Nudge the view / turret left.");
             TurretRightKey = f.Bind(k, "TurretRightKey", KeyCode.RightArrow, "Nudge the view / turret right.");
@@ -113,6 +134,50 @@ namespace BtrDrivable
             CrosshairColor = f.Bind(c, "CrosshairColor", "55FF8C", "Crosshair colour as hex RGB (e.g. 55FF8C) or RGBA.");
             CrosshairOpacity = f.Bind(c, "CrosshairOpacity", 0.9f, "Crosshair opacity (0..1).");
             CrosshairZeroDistance = f.Bind(c, "CrosshairZeroDistance", 50f, "Crosshair zero distance in metres.");
+
+            const string cam = "3. Camera";
+            CameraDistance = f.Bind(cam, "CameraDistance", 6f, new ConfigDescription(
+                "Chase camera distance behind the BTR in metres.",
+                new AcceptableValueRange<float>(4.5f, 16f)));
+            CameraHeight = f.Bind(cam, "CameraHeight", 4.6f, new ConfigDescription(
+                "Chase camera height above the BTR in metres.",
+                new AcceptableValueRange<float>(1.5f, 12f)));
+            CameraFov = f.Bind(cam, "CameraFov", 60f, new ConfigDescription(
+                "Chase camera field of view in degrees.",
+                new AcceptableValueRange<float>(35f, 110f)));
+
+            const string hud = "4. HUD";
+            ShowHud = f.Bind(hud, "ShowHud", true, "Show the vehicle status HUD independently of HardcoreMode.");
+            HudPosX = f.Bind(hud, "HudPosX", 100f, new ConfigDescription(
+                "HUD horizontal position in percent of screen width (0 = left edge, 100 = right edge).",
+                new AcceptableValueRange<float>(0f, 100f)));
+            HudPosY = f.Bind(hud, "HudPosY", 100f, new ConfigDescription(
+                "HUD vertical position in percent of screen height (0 = top edge, 100 = bottom edge).",
+                new AcceptableValueRange<float>(0f, 100f)));
+
+            const string gp = "5. Gameplay";
+            HardcoreMode = f.Bind(gp, "HardcoreMode", true,
+                "Enable vehicle health, fuel and ammo limits. When off, health, fuel and ammo are infinite (the HUD is controlled separately by ShowHud).");
+            VehicleHealth = f.Bind(gp, "VehicleHealth", 1000f, new ConfigDescription(
+                "Vehicle max health in hardcore mode.",
+                new AcceptableValueRange<float>(100f, 10000f)));
+            FuelCapacity = f.Bind(gp, "FuelCapacity", 300f, new ConfigDescription(
+                "Fuel tank capacity in litres in hardcore mode.",
+                new AcceptableValueRange<float>(50f, 2000f)));
+            AgsAmmoLimit = f.Bind(gp, "MainGunAmmo", 50, new ConfigDescription(
+                "2A72 main gun ammo limit in hardcore mode.",
+                new AcceptableValueRange<int>(10, 500)));
+            MgAmmoLimit = f.Bind(gp, "MachineGunAmmo", 500, new ConfigDescription(
+                "PKTM machine gun ammo limit in hardcore mode.",
+                new AcceptableValueRange<int>(50, 5000)));
+
+            const string turret = "6. Turret";
+            TurretElevation = f.Bind(turret, "TurretElevation", 30f, new ConfigDescription(
+                "Maximum upward turret elevation in degrees.",
+                new AcceptableValueRange<float>(0f, 80f)));
+            TurretDepression = f.Bind(turret, "TurretDepression", 6f, new ConfigDescription(
+                "Maximum downward turret depression in degrees.",
+                new AcceptableValueRange<float>(0f, 30f)));
         }
     }
 }

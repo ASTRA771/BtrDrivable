@@ -909,7 +909,7 @@ namespace BtrDrivable
             if (BtrDrivablePlugin.Log != null) BtrDrivablePlugin.Log.LogInfo("[Btr] summon: " + msg);
         }
 
-        private static bool IsChineseLocale()
+        internal static bool IsChineseLocale()
         {
             try
             {

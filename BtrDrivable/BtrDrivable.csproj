@@ -5,7 +5,7 @@
     <AssemblyName>BtrDrivable</AssemblyName>
     <RootNamespace>BtrDrivable</RootNamespace>
     <LangVersion>9.0</LangVersion>
-    <Version>1.0.1</Version>
+    <Version>1.1.0</Version>
     <DebugType>none</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GameDir>E:\EFT？</GameDir>
@@ -43,6 +43,10 @@
     </Reference>
     <Reference Include="UnityEngine.PhysicsModule">
       <HintPath>$(GameDir)\EscapeFromTarkov_Data\Managed\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ParticleSystemModule">
+      <HintPath>$(GameDir)\EscapeFromTarkov_Data\Managed\UnityEngine.ParticleSystemModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.IMGUIModule">
@@ -88,7 +92,13 @@
     <EmbeddedResource Include="sounds\pkm_outdoor_close_tail.wav" />
     <EmbeddedResource Include="sounds\ags_outdoor_close_loop.wav" />
     <EmbeddedResource Include="sounds\ags_outdoor_close_loop_tail.wav" />
+    <EmbeddedResource Include="sounds\btr_movement_suspension_impact_outdoor_01.wav" />
+    <EmbeddedResource Include="sounds\btr_movement_suspension_impact_outdoor_03.wav" />
+    <EmbeddedResource Include="sounds\btr_movement_suspension_impact_outdoor_04.wav" />
+    <EmbeddedResource Include="sounds\burning_loop.wav" />
     <EmbeddedResource Include="textures\muzzleflash_atlas.png" />
+    <EmbeddedResource Include="textures\fireball.png" />
+    <EmbeddedResource Include="textures\fire_smoke.png" />
   </ItemGroup>
 
   <ItemGroup>
