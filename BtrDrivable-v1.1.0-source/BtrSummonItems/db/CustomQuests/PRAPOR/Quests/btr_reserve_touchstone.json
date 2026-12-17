@@ -1,0 +1,180 @@
+﻿{
+  "62b7a200b7c0f1e2a3d41001": {
+    "QuestName": "Tin Can - 1",
+    "_id": "62b7a200b7c0f1e2a3d41001",
+    "acceptPlayerMessage": "62b7a200b7c0f1e2a3d41001 acceptPlayerMessage",
+    "acceptanceAndFinishingSource": "eft",
+    "arenaLocations": [],
+    "canShowNotificationsInGame": true,
+    "changeQuestMessageText": "62b7a200b7c0f1e2a3d41001 changeQuestMessageText",
+    "completePlayerMessage": "62b7a200b7c0f1e2a3d41001 completePlayerMessage",
+    "conditions": {
+      "AvailableForStart": [
+        {
+          "compareMethod": ">=",
+          "conditionType": "Level",
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42001",
+          "index": 0,
+          "parentId": "",
+          "value": 14,
+          "visibilityConditions": []
+        },
+        {
+          "availableAfter": 0,
+          "conditionType": "Quest",
+          "dispersion": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42002",
+          "index": 1,
+          "parentId": "",
+          "status": [
+            4
+          ],
+          "target": "6086c852c945025d41566124",
+          "visibilityConditions": []
+        }
+      ],
+      "AvailableForFinish": [
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42101",
+          "index": 0,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": true,
+          "parentId": "",
+          "target": [
+            "5d03794386f77420415576f5"
+          ],
+          "value": 2,
+          "visibilityConditions": []
+        },
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42102",
+          "index": 1,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": true,
+          "parentId": "",
+          "target": [
+            "5d0376a486f7747d8050965c"
+          ],
+          "value": 2,
+          "visibilityConditions": []
+        },
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42103",
+          "index": 2,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": true,
+          "parentId": "",
+          "target": [
+            "5d0377ce86f774186372f689"
+          ],
+          "value": 2,
+          "visibilityConditions": []
+        },
+        {
+          "conditionType": "HandoverItem",
+          "dogtagLevel": 0,
+          "dynamicLocale": false,
+          "globalQuestCounterId": "",
+          "id": "62b7a200b7c0f1e2a3d42104",
+          "index": 3,
+          "isEncoded": false,
+          "maxDurability": 100,
+          "minDurability": 0,
+          "onlyFoundInRaid": true,
+          "parentId": "",
+          "target": [
+            "5d03784a86f774203e7e0c4d"
+          ],
+          "value": 2,
+          "visibilityConditions": []
+        }
+      ],
+      "Fail": []
+    },
+    "declinePlayerMessage": "62b7a200b7c0f1e2a3d41001 declinePlayerMessage",
+    "description": "62b7a200b7c0f1e2a3d41001 description",
+    "failMessageText": "62b7a200b7c0f1e2a3d41001 failMessageText",
+    "gameModes": [],
+    "image": "/files/quest/icon/BtrTinCan_Quest.png",
+    "instantComplete": false,
+    "isKey": false,
+    "location": "any",
+    "name": "62b7a200b7c0f1e2a3d41001 name",
+    "note": "62b7a200b7c0f1e2a3d41001 note",
+    "progressSource": "eft",
+    "rankingModes": [],
+    "restartable": false,
+    "rewards": {
+      "Fail": [],
+      "Started": [],
+      "Success": [
+        {
+          "availableInGameEditions": [],
+          "gameMode": [
+            "regular",
+            "pve"
+          ],
+          "id": "62b7a200b7c0f1e2a3d43001",
+          "isHidden": false,
+          "target": "54cb50c76803fa8b248b4571",
+          "type": "TraderStanding",
+          "unknown": false,
+          "value": 0.05
+        },
+        {
+          "availableInGameEditions": [],
+          "findInRaid": false,
+          "gameMode": [
+            "regular",
+            "pve"
+          ],
+          "id": "62b7a200b7c0f1e2a3d43002",
+          "isEncoded": false,
+          "isHidden": false,
+          "items": [
+            {
+              "_id": "62b7a200b7c0f1e2a3d43003",
+              "_tpl": "5449016a4bdc2d6f028b456f",
+              "upd": {
+                "StackObjectsCount": 500000
+              }
+            }
+          ],
+          "target": "62b7a200b7c0f1e2a3d43003",
+          "type": "Item",
+          "unknown": false,
+          "value": 500000
+        }
+      ]
+    },
+    "secretQuest": false,
+    "side": "Pmc",
+    "startedMessageText": "62b7a200b7c0f1e2a3d41001 startedMessageText",
+    "status": 0,
+    "successMessageText": "62b7a200b7c0f1e2a3d41001 successMessageText",
+    "traderId": "54cb50c76803fa8b248b4571",
+    "type": "Completion"
+  }
+}
