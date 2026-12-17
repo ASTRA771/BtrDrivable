@@ -4,7 +4,7 @@
 
 **能开、能打的 BTR-82A，自带空投系统和两个 Prapor 任务。**
 
-BTR Drivable（v1.1.0）为 SPT 4.1.6 加入一台可驾驶、可开火的 BTR-82A。完成简短的 Prapor 任务线解锁信号物品，呼叫伊尔-76 空投，然后驾驶它行驶、开火并探索。
+BTR Drivable（v1.1.2）为 SPT 4.1.6 加入一台可驾驶、可开火的 BTR-82A。完成简短的 Prapor 任务线解锁信号物品，呼叫伊尔-76 空投，然后驾驶它行驶、开火并探索。
 
 **特性**
 - **可驾驶 BTR-82A** — 8 轮独立悬挂、爬坡、碰撞与落地物理；`F` 上下车。
@@ -41,7 +41,7 @@ WASD 驾驶 · 鼠标控制视角与炮塔 · `1` 主炮 · `2` 机枪 · 左键
 
 **A drivable, shootable BTR-82A — with its own airdrop and two Prapor quests.**
 
-BTR Drivable (v1.1.0) adds a usable BTR-82A to SPT 4.1.6. Unlock its signal items through a short Prapor quest line, call in an Il-76 airdrop, then drive, shoot and explore.
+BTR Drivable (v1.1.2) adds a usable BTR-82A to SPT 4.1.6. Unlock its signal items through a short Prapor quest line, call in an Il-76 airdrop, then drive, shoot and explore.
 
 **Features**
 - **Drivable BTR-82A** — 8-wheel suspension, slope climbing, crash and landing physics; `F` to enter/exit.

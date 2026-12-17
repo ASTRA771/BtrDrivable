@@ -18,7 +18,7 @@ public record ModMetadata : SPTarkov.Server.Core.Models.Spt.Mod.IModMetadata
     public string Name { get; init; } = "BTR Summon Items";
     public string Author { get; init; } = "BtrDrivable";
     public List<string>? Contributors { get; init; }
-    public SemanticVersioning.Version Version { get; init; } = new("1.1.1", false);
+    public SemanticVersioning.Version Version { get; init; } = new("1.1.2", false);
     public SemanticVersioning.Range SptVersion { get; init; } = new("~4.1.6", false);
     public List<string>? Incompatibilities { get; init; }
     public Dictionary<string, SemanticVersioning.Range>? ModDependencies { get; init; } = new()

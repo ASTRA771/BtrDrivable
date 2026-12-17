@@ -3256,6 +3256,14 @@ namespace BtrDrivable
             return true;
         }
 
+        private static int GetBallisticAimMask()
+        {
+            // Match the real projectile collision layers (terrain / high-poly / transparent / water / deadbody / hit colliders).
+            // Avoid map-only invisible blockers on other layers breaking the rangefinder and firing direction.
+            int mask = BallisticsCalculatorConstants.HitMask.value;
+            return mask != 0 ? mask : ~0;
+        }
+
         private bool TryGetAimTarget(out Vector3 target)
         {
             target = transform.position + transform.forward * 50f;
@@ -3269,12 +3277,12 @@ namespace BtrDrivable
             if (rayDir.sqrMagnitude < 0.01f) { target = anchor; return true; }
             float anchorDist = rayDir.magnitude;
             rayDir /= anchorDist;
-            const float maxDist = 800f;
+            const float maxDist = 2000f;
             float best = maxDist;
             bool hitAny = false;
             try
             {
-                int n = Physics.RaycastNonAlloc(camPos, rayDir, _rayBuf, maxDist, ~0, QueryTriggerInteraction.Ignore);
+                int n = Physics.RaycastNonAlloc(camPos, rayDir, _rayBuf, maxDist, GetBallisticAimMask(), QueryTriggerInteraction.Ignore);
                 for (int i = 0; i < n; i++)
                 {
                     var h = _rayBuf[i];
@@ -3305,7 +3313,7 @@ namespace BtrDrivable
             bool any = false;
             try
             {
-                int n = Physics.RaycastNonAlloc(camPos, rayDir, _rayBuf, maxDist, ~0, QueryTriggerInteraction.Ignore);
+                int n = Physics.RaycastNonAlloc(camPos, rayDir, _rayBuf, maxDist, GetBallisticAimMask(), QueryTriggerInteraction.Ignore);
                 for (int i = 0; i < n; i++)
                 {
                     var h = _rayBuf[i];
@@ -4282,9 +4290,7 @@ namespace BtrDrivable
             hitDist = dist;
             try
             {
-                int mask = BallisticsCalculatorConstants.HitMask.value;
-                if (mask == 0) mask = ~0;
-                int n = Physics.RaycastNonAlloc(origin, dir, _tracerHitBuf, dist, mask, QueryTriggerInteraction.Ignore);
+                int n = Physics.RaycastNonAlloc(origin, dir, _tracerHitBuf, dist, GetBallisticAimMask(), QueryTriggerInteraction.Ignore);
                 float best = dist;
                 bool any = false;
                 for (int i = 0; i < n; i++)
