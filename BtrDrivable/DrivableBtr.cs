@@ -4619,18 +4619,52 @@ namespace BtrDrivable
             c.ProtectedHc = null;
         }
 
+        private void HidePitCompanionWeapon(PitCompanionState c)
+        {
+            if (c == null || c.Player == null) return;
+            try
+            {
+                var hc = c.Player.HandsController;
+                var weaponGo = hc != null ? hc.ControllerGameObject : null;
+                if (weaponGo == null) return;
+                _companionRendererBuf.Clear();
+                weaponGo.GetComponentsInChildren(true, _companionRendererBuf);
+                AddHiddenCompanionRenderers(c);
+            }
+            catch { }
+        }
+
+        private void AddHiddenCompanionRenderers(PitCompanionState c)
+        {
+            for (int i = 0; i < _companionRendererBuf.Count; i++)
+            {
+                var r = _companionRendererBuf[i];
+                if (r == null || !r.enabled) continue;
+                if (c.HiddenRenderers.Contains(r)) continue;
+                r.enabled = false;
+                c.HiddenRenderers.Add(r);
+            }
+        }
+
         private void HidePitCompanionVisuals(PitCompanionState c)
         {
             if (c == null || c.Player == null) return;
             try
             {
-                c.HiddenRenderers.Clear();
                 _companionRendererBuf.Clear();
                 c.Player.GetComponentsInChildren(true, _companionRendererBuf);
-                for (int i = 0; i < _companionRendererBuf.Count; i++)
+                AddHiddenCompanionRenderers(c);
+            }
+            catch { }
+            try
+            {
+                var hc = c.Player.HandsController;
+                var weaponGo = hc != null ? hc.ControllerGameObject : null;
+                if (weaponGo != null)
                 {
-                    var r = _companionRendererBuf[i];
-                    if (r != null && r.enabled) { r.enabled = false; c.HiddenRenderers.Add(r); }
+                    _companionRendererBuf.Clear();
+                    weaponGo.GetComponentsInChildren(true, _companionRendererBuf);
+                    AddHiddenCompanionRenderers(c);
                 }
             }
             catch { }
@@ -4720,7 +4754,7 @@ namespace BtrDrivable
             try { p.MovementContext.IsAxesIgnored = true; } catch { }
             try { if (p.CharacterController is SimpleCharacterController scc) scc.IsMoveIgnored = true; } catch { }
             try { p.BtrState = EPlayerBtrState.GoIn; } catch { }
-            try { p.HideWeapon(); } catch { }
+            HidePitCompanionWeapon(c);
             EnablePitCompanionProtection(c);
 
             try
@@ -4842,7 +4876,6 @@ namespace BtrDrivable
                 try { p.BtrState = EPlayerBtrState.Outside; } catch { }
                 try { p.MovementContext.IsAxesIgnored = false; } catch { }
                 try { if (p.CharacterController is SimpleCharacterController scc) scc.IsMoveIgnored = false; } catch { }
-                try { p.RevealWeapon(); } catch { }
             }
             if (bot != null)
             {

@@ -11,7 +11,7 @@ namespace BtrDrivable
     public class BtrDrivablePlugin : BaseUnityPlugin
     {
         public const string Guid = "com.astra.btrdrivable";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         internal static BtrDrivablePlugin Instance;
         internal static ManualLogSource Log;
