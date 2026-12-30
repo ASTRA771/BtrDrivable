@@ -15,6 +15,8 @@ namespace BtrDrivable
         public readonly ConfigEntry<KeyCode> HeadlightsKey;
         public readonly ConfigEntry<KeyCode> HornKey;
         public readonly ConfigEntry<KeyCode> RefuelKey;
+        public readonly ConfigEntry<KeyCode> RepairKey;
+        public readonly ConfigEntry<KeyCode> ExtractKey;
         public readonly ConfigEntry<KeyCode> VisionKey;
         public readonly ConfigEntry<KeyCode> HandbrakeKey;
         public readonly ConfigEntry<KeyCode> TurretLeftKey;
@@ -40,14 +42,14 @@ namespace BtrDrivable
 
         // Gameplay (configurable)
         public readonly ConfigEntry<bool> HardcoreMode;
-        public readonly ConfigEntry<float> VehicleHealth;
-        public readonly ConfigEntry<float> FuelCapacity;
-        public readonly ConfigEntry<int> AgsAmmoLimit;
-        public readonly ConfigEntry<int> MgAmmoLimit;
 
-        // Turret (configurable)
-        public readonly ConfigEntry<float> TurretElevation;
-        public readonly ConfigEntry<float> TurretDepression;
+        // Internal fixed vehicle stats (not exposed in the F12 menu; tuned through garage upgrades)
+        public readonly FixedValue<float> VehicleHealth = new FixedValue<float>(1000f);
+        public readonly FixedValue<float> FuelCapacity = new FixedValue<float>(300f);
+        public readonly FixedValue<int> AgsAmmoLimit = new FixedValue<int>(50);
+        public readonly FixedValue<int> MgAmmoLimit = new FixedValue<int>(500);
+        public readonly FixedValue<float> TurretElevation = new FixedValue<float>(30f);
+        public readonly FixedValue<float> TurretDepression = new FixedValue<float>(6f);
 
         // Internal fixed values (not exposed in config)
         public readonly FixedValue<string> Skin = new FixedValue<string>("Cleare");
@@ -71,7 +73,7 @@ namespace BtrDrivable
         public readonly FixedValue<float> MaxClimbHeight = new FixedValue<float>(0.55f);
 
         public readonly FixedValue<float> SeatOffsetX = new FixedValue<float>(0f);
-        public readonly FixedValue<float> SeatOffsetY = new FixedValue<float>(1.95f);
+        public readonly FixedValue<float> SeatOffsetY = new FixedValue<float>(0.95f);
         public readonly FixedValue<float> SeatOffsetZ = new FixedValue<float>(1.15f);
 
         public readonly FixedValue<float> CameraAimHeight = new FixedValue<float>(2.3f);
@@ -116,12 +118,57 @@ namespace BtrDrivable
         public readonly FixedValue<float> DropMaxGroundHeightDiff = new FixedValue<float>(0.75f);
         public readonly FixedValue<float> DropObstacleClearanceRadius = new FixedValue<float>(2.0f);
 
+        /// <summary>Human-readable key name for HUD / garage text (localised for common non-letter keys).</summary>
+        internal static string KeyLabel(KeyCode key, bool zh)
+        {
+            switch (key)
+            {
+                case KeyCode.Mouse0: return zh ? "鼠标左键" : "LMB";
+                case KeyCode.Mouse1: return zh ? "鼠标右键" : "RMB";
+                case KeyCode.Mouse2: return zh ? "鼠标中键" : "MMB";
+                case KeyCode.Mouse3: return zh ? "鼠标侧键4" : "Mouse 3";
+                case KeyCode.Mouse4: return zh ? "鼠标侧键5" : "Mouse 4";
+                case KeyCode.Mouse5: return zh ? "鼠标侧键6" : "Mouse 5";
+                case KeyCode.Mouse6: return zh ? "鼠标侧键7" : "Mouse 6";
+                case KeyCode.Space: return zh ? "空格" : "Space";
+                case KeyCode.LeftShift: return zh ? "左Shift" : "LShift";
+                case KeyCode.RightShift: return zh ? "右Shift" : "RShift";
+                case KeyCode.LeftControl: return zh ? "左Ctrl" : "LCtrl";
+                case KeyCode.RightControl: return zh ? "右Ctrl" : "RCtrl";
+                case KeyCode.LeftAlt: return zh ? "左Alt" : "LAlt";
+                case KeyCode.RightAlt: return zh ? "右Alt" : "RAlt";
+                case KeyCode.UpArrow: return zh ? "↑" : "Up";
+                case KeyCode.DownArrow: return zh ? "↓" : "Down";
+                case KeyCode.LeftArrow: return zh ? "←" : "Left";
+                case KeyCode.RightArrow: return zh ? "→" : "Right";
+                case KeyCode.Return: return "Enter";
+                case KeyCode.Escape: return "Esc";
+                case KeyCode.BackQuote: return "`";
+                case KeyCode.Minus: return "-";
+                case KeyCode.Equals: return "=";
+                case KeyCode.Comma: return ",";
+                case KeyCode.Period: return ".";
+                case KeyCode.Slash: return "/";
+                case KeyCode.Backslash: return "\\";
+                case KeyCode.Semicolon: return ";";
+                case KeyCode.Quote: return "'";
+                case KeyCode.LeftBracket: return "[";
+                case KeyCode.RightBracket: return "]";
+            }
+            string s = key.ToString();
+            if (s.Length == 6 && s.StartsWith("Alpha")) return s.Substring(5);
+            if (s.Length == 7 && s.StartsWith("Keypad")) return (zh ? "小键盘" : "Num ") + s.Substring(6);
+            return s;
+        }
+
         public BtrConfig(ConfigFile f)
         {
             const string k = "1. Keys";
             HeadlightsKey = f.Bind(k, "HeadlightsKey", KeyCode.L, "Toggle the headlights while driving.");
             HornKey = f.Bind(k, "HornKey", KeyCode.H, "Sound the BTR air horn.");
             RefuelKey = f.Bind(k, "RefuelKey", KeyCode.R, "Hold to refuel from fuel canisters in your inventory.");
+            RepairKey = f.Bind(k, "RepairKey", KeyCode.G, "Hold to perform emergency repairs (requires the Emergency Repair upgrade).");
+            ExtractKey = f.Bind(k, "ExtractKey", KeyCode.E, "Hold to extract from the raid with the Terrain Map (requires the Terrain Map upgrade).");
             VisionKey = f.Bind(k, "VisionKey", KeyCode.N, "Cycle the optics: Off -> Night vision -> Thermal imaging -> Off (effective only while scoped).");
             HandbrakeKey = f.Bind(k, "HandbrakeKey", KeyCode.Space, "Hold to brake hard.");
             TurretLeftKey = f.Bind(k, "TurretLeftKey", KeyCode.LeftArrow, "Nudge the view / turret left.");
@@ -158,26 +205,22 @@ namespace BtrDrivable
             const string gp = "5. Gameplay";
             HardcoreMode = f.Bind(gp, "HardcoreMode", true,
                 "Enable vehicle health, fuel and ammo limits. When off, health, fuel and ammo are infinite (the HUD is controlled separately by ShowHud).");
-            VehicleHealth = f.Bind(gp, "VehicleHealth", 1000f, new ConfigDescription(
-                "Vehicle max health in hardcore mode.",
-                new AcceptableValueRange<float>(100f, 10000f)));
-            FuelCapacity = f.Bind(gp, "FuelCapacity", 300f, new ConfigDescription(
-                "Fuel tank capacity in litres in hardcore mode.",
-                new AcceptableValueRange<float>(50f, 2000f)));
-            AgsAmmoLimit = f.Bind(gp, "MainGunAmmo", 50, new ConfigDescription(
-                "2A72 main gun ammo limit in hardcore mode.",
-                new AcceptableValueRange<int>(10, 500)));
-            MgAmmoLimit = f.Bind(gp, "MachineGunAmmo", 500, new ConfigDescription(
-                "PKTM machine gun ammo limit in hardcore mode.",
-                new AcceptableValueRange<int>(50, 5000)));
 
+            // Vehicle stats (health / fuel / ammo limits) and turret pitch limits are no longer configurable:
+            // they are fixed values driven by the garage upgrades. Remove the old keys so they disappear
+            // from the F12 (ConfigurationManager) menu.
             const string turret = "6. Turret";
-            TurretElevation = f.Bind(turret, "TurretElevation", 30f, new ConfigDescription(
-                "Maximum upward turret elevation in degrees.",
-                new AcceptableValueRange<float>(0f, 80f)));
-            TurretDepression = f.Bind(turret, "TurretDepression", 6f, new ConfigDescription(
-                "Maximum downward turret depression in degrees.",
-                new AcceptableValueRange<float>(0f, 30f)));
+            try
+            {
+                f.Remove(new ConfigDefinition(gp, "VehicleHealth"));
+                f.Remove(new ConfigDefinition(gp, "FuelCapacity"));
+                f.Remove(new ConfigDefinition(gp, "MainGunAmmo"));
+                f.Remove(new ConfigDefinition(gp, "MachineGunAmmo"));
+                f.Remove(new ConfigDefinition(turret, "TurretElevation"));
+                f.Remove(new ConfigDefinition(turret, "TurretDepression"));
+                f.Save();
+            }
+            catch { }
         }
     }
 }

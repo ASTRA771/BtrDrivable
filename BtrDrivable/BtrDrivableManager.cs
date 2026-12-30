@@ -9,10 +9,13 @@ namespace BtrDrivable
 {
     internal sealed class BtrDrivableManager : MonoBehaviour
     {
+        public BtrDrivableManager(IntPtr pointer) : base(pointer) { }
         internal static BtrDrivableManager Active;
 
         private DrivableBtr _vehicle;
         private bool _loggedActive;
+        private float _uiaTimer = 1f;
+        private bool _uiaRegistered;
 
         internal DrivableBtr Vehicle => _vehicle;
 
@@ -24,6 +27,16 @@ namespace BtrDrivable
         private void Update()
         {
             if (Active != this) return;
+
+            if (!_uiaRegistered)
+            {
+                _uiaTimer -= Time.unscaledDeltaTime;
+                if (_uiaTimer <= 0f)
+                {
+                    _uiaTimer = 1f;
+                    try { _uiaRegistered = BtrSummonController.TryRegisterWithUseItemsAnywhere(); } catch { }
+                }
+            }
 
             if (!Singleton<GameWorld>.Instantiated)
             {
@@ -121,6 +134,16 @@ namespace BtrDrivable
 
         internal static GameObject LoadPrefab(ref string skin)
         {
+            try
+            {
+                var chosen = BtrGarage.SelectedPrefab;
+                if (chosen != null && chosen.GetComponent<BTRView>() != null)
+                {
+                    skin = BtrGarage.SelectedName ?? skin;
+                    return chosen;
+                }
+            }
+            catch { }
             string[] known = { "Cleare", "HeavyDirt", "Tarcola", "Dirt" };
             string want = string.IsNullOrEmpty(skin) ? "Cleare" : skin.Trim();
             var order = new List<string> { want };
@@ -146,7 +169,19 @@ namespace BtrDrivable
             groundY = around.y;
             try
             {
-                if (Physics.Raycast(around + Vector3.up * 8f, Vector3.down, out RaycastHit hit, 60f,
+                int mask = EFTHardSettings.Instance.MOVEMENT_MASK.value;
+                mask |= LayersMaskController.HighPolyWithTerrainMask.value;
+                mask |= LayersMaskController.TerrainLowPoly.value;
+                mask |= LayersMaskController.DefaultLayerMask.value;
+                mask &= ~LayersMaskController.PlayerMask.value;
+                Vector3 origin = around + Vector3.up * 1.0f;
+                if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 30f,
+                        mask, QueryTriggerInteraction.Ignore))
+                {
+                    groundY = hit.point.y;
+                    return true;
+                }
+                if (Physics.Raycast(origin, Vector3.down, out hit, 30f,
                         EFTHardSettings.Instance.MOVEMENT_MASK, QueryTriggerInteraction.Ignore))
                 {
                     groundY = hit.point.y;

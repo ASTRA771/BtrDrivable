@@ -21,6 +21,9 @@ namespace BtrDrivable
         private GUIStyle _countdownStyle;
         private float _countdownStyleScale = -1f;
         private bool _countdownChinese;
+        private GUIStyle _extractCountStyle;
+        private float _extractCountStyleScale = -1f;
+        private bool _extractCountChinese;
         private Texture2D _scopeReticleTex;
         private Texture2D _scopeVignetteTex;
         private float _scopeReticleScale = -1f;
@@ -46,9 +49,11 @@ namespace BtrDrivable
                 if (_cfg.ShowHud.Value)
                 {
                     DrawVehicleStatusHud();
+                    DrawAbilityHud();
                     if (_destroyed && !_destroyedExplosionTriggered && _destroyedAtTime >= 0f)
                         DrawExplosionCountdown();
                 }
+                if (!IsUiCursorActive) DrawExtractionCountdown();
                 if (_scopeFade > 0.001f)
                     DrawBox(new Rect(0f, 0f, Screen.width, Screen.height), new Color(0f, 0f, 0f, Mathf.Clamp01(_scopeFade)));
             }
@@ -192,7 +197,88 @@ namespace BtrDrivable
             Color col = _reticleColor;
             if (_cfg.ShowCrosshair.Value) DrawScopeReticle(s, col);
             DrawHullHeading(s, col);
-            DrawRangefinder(s, col);
+            if (BtrUpgrades.RangefinderUnlocked) DrawRangefinder(s, col);
+        }
+
+        private void DrawAbilityHud()
+        {
+            bool repair = BtrUpgrades.RepairUnlocked;
+            bool terrain = BtrUpgrades.TerrainMapUnlocked;
+            if ((!repair && !terrain) || _hudStyleLeft == null || _hudStyleRight == null) return;
+            float s = Screen.height / 1080f;
+            bool zh = BtrSummonController.IsChineseLocale();
+            int rows = (repair ? 1 : 0) + (terrain ? 1 : 0);
+            float w = 332f * s;
+            float h = (12f + rows * 22f + 8f) * s;
+            float x = Mathf.Clamp(_cfg.HudPosX.Value, 0f, 100f) * 0.01f * Screen.width;
+            float y = Mathf.Clamp(_cfg.HudPosY.Value, 0f, 100f) * 0.01f * Screen.height;
+            x = Mathf.Clamp(x, 0f, Mathf.Max(0f, Screen.width - w - 6f * s));
+            float hudH = 154f * s;
+            float yTop = Mathf.Clamp(y, 0f, Mathf.Max(0f, Screen.height - hudH - 6f * s));
+            float y2 = yTop + hudH + 6f * s;
+            if (y2 + h > Screen.height - 4f * s) y2 = Mathf.Max(4f * s, yTop - h - 6f * s);
+            float pad = 12f * s;
+            DrawBox(new Rect(x, y2, w, h), new Color(0f, 0f, 0f, 0.5f));
+            DrawBox(new Rect(x, y2, 3f * s, h), new Color(0.45f, 0.78f, 0.52f, 0.85f));
+            float rowY = y2 + 6f * s;
+            Color labelCol = new Color(0.9f, 0.93f, 0.9f, 1f);
+            if (repair)
+            {
+                string repairKeyLabel = BtrConfig.KeyLabel(_cfg.RepairKey.Value, zh);
+                string label = zh ? "维修 [按住 " + repairKeyLabel + "]" : "REPAIR [HOLD " + repairKeyLabel + "]";
+                string state;
+                Color col;
+                if (_repairHolding)
+                {
+                    float remaining = Mathf.Max(0f, BtrUpgrades.RepairHoldSeconds - _repairHold);
+                    state = remaining.ToString("0.0") + "s";
+                    col = new Color(0.55f, 0.92f, 0.6f, 1f);
+                }
+                else if (_repairCooldown > 0f)
+                {
+                    state = (zh ? "冷却 " : "CD ") + Mathf.CeilToInt(_repairCooldown) + "s";
+                    col = new Color(0.96f, 0.6f, 0.3f, 1f);
+                }
+                else if (_destroyed || _health >= MaxVehicleHealth - 0.5f)
+                {
+                    state = zh ? "完好" : "OK";
+                    col = new Color(0.7f, 0.74f, 0.72f, 0.95f);
+                }
+                else
+                {
+                    state = zh ? "就绪" : "READY";
+                    col = new Color(0.72f, 0.88f, 0.74f, 1f);
+                }
+                DrawHudText(new Rect(x + pad, rowY, w - pad * 2f, 22f * s), label, labelCol, _hudStyleLeft, s);
+                DrawHudText(new Rect(x + pad, rowY, w - pad * 2f, 22f * s), state, col, _hudStyleRight, s);
+                rowY += 22f * s;
+            }
+            if (terrain)
+            {
+                string extractKeyLabel = BtrConfig.KeyLabel(_cfg.ExtractKey.Value, zh);
+                string label = zh ? "撤离 [按住 " + extractKeyLabel + "]" : "EXTRACT [HOLD " + extractKeyLabel + "]";
+                string state;
+                Color col;
+                if (_extracting)
+                {
+                    state = zh ? "撤离中…" : "EXTRACTING…";
+                    col = new Color(0.55f, 0.92f, 0.6f, 1f);
+                }
+                else if (_extractHolding)
+                {
+                    float remaining = Mathf.Max(0f, BtrUpgrades.ExtractHoldSeconds - _extractHold);
+                    state = remaining.ToString("0.0") + "s";
+                    col = new Color(0.55f, 0.92f, 0.6f, 1f);
+                }
+                else
+                {
+                    state = zh ? "就绪" : "READY";
+                    col = new Color(0.72f, 0.88f, 0.74f, 1f);
+                }
+                DrawHudText(new Rect(x + pad, rowY, w - pad * 2f, 22f * s), label, labelCol, _hudStyleLeft, s);
+                DrawHudText(new Rect(x + pad, rowY, w - pad * 2f, 22f * s), state, col, _hudStyleRight, s);
+                rowY += 22f * s;
+            }
         }
 
         private void DrawScopeVignette()
@@ -461,6 +547,54 @@ namespace BtrDrivable
             Rect bg = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.12f, w, h);
             DrawBox(bg, new Color(0f, 0f, 0f, 0.45f));
             DrawHudText(bg, text, color, _countdownStyle, s);
+        }
+
+        private void DrawExtractionCountdown()
+        {
+            if (!_extractHolding && !_extracting) return;
+            float s = Screen.height / 1080f;
+            bool zh = BtrSummonController.IsChineseLocale();
+            float remaining = _extracting ? 0f : Mathf.Max(0f, BtrUpgrades.ExtractHoldSeconds - _extractHold);
+            float frac = 1f - Mathf.Clamp01(remaining / Mathf.Max(0.01f, BtrUpgrades.ExtractHoldSeconds));
+            if (_extractCountStyle == null || Mathf.Abs(_extractCountStyleScale - s) > 0.001f || _extractCountChinese != zh)
+            {
+                _extractCountStyleScale = s;
+                _extractCountChinese = zh;
+                int fontSize = Mathf.Max(12, Mathf.RoundToInt(28f * s));
+                _extractCountStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = fontSize,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    clipping = TextClipping.Overflow,
+                    wordWrap = false
+                };
+                if (zh)
+                {
+                    Font f = null;
+                    try
+                    {
+                        f = Font.CreateDynamicFontFromOSFont(
+                            new[] { "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "NSimSun", "Arial Unicode MS" }, fontSize);
+                    }
+                    catch { }
+                    if (f != null) _extractCountStyle.font = f;
+                }
+            }
+            // EFT-style extraction banner at the bottom centre of the screen.
+            float w = 460f * s, h = 66f * s;
+            float x = (Screen.width - w) * 0.5f;
+            float y = Screen.height - 150f * s;
+            DrawBox(new Rect(x, y, w, h), new Color(0f, 0f, 0f, 0.55f));
+            DrawBox(new Rect(x, y, w, 2f * s), new Color(1f, 1f, 1f, 0.18f));
+            DrawBox(new Rect(x, y + h - 2f * s, w, 2f * s), new Color(1f, 1f, 1f, 0.10f));
+            string label = zh ? "撤离中  " : "EXTRACTING  ";
+            string text = label + (_extracting ? "…" : remaining.ToString("0.0"));
+            DrawHudText(new Rect(x, y + 6f * s, w, 36f * s), text, new Color(0.92f, 0.93f, 0.90f, 1f), _extractCountStyle, s);
+            float barW = w - 48f * s, barH = 5f * s;
+            Rect barBg = new Rect(x + 24f * s, y + 47f * s, barW, barH);
+            DrawBox(barBg, new Color(1f, 1f, 1f, 0.14f));
+            DrawBox(new Rect(barBg.x, barBg.y, barW * frac, barH), new Color(0.92f, 0.93f, 0.90f, 0.95f));
         }
 
         private static void DrawHudText(Rect r, string text, Color color, GUIStyle style, float s)

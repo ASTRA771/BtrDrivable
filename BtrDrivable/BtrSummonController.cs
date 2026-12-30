@@ -19,6 +19,7 @@ namespace BtrDrivable
 {
     internal sealed class BtrSummonController : MonoBehaviour
     {
+        public BtrSummonController(IntPtr pointer) : base(pointer) { }
         internal static BtrSummonController Instance;
         internal const string DropMarker = "btr_drivable_airdrop_drop_v1";
 
@@ -48,9 +49,6 @@ namespace BtrDrivable
         private Quaternion _paraOrigLocalRot;
         private readonly List<GameObject> _canopyClones = new List<GameObject>();
         private readonly List<Animator> _paraCloneAnims = new List<Animator>();
-
-        private static readonly FieldInfo StaticObjectsField = typeof(SynchronizableObjectLogicProcessor)
-            .GetField("_staticSynchronizableObjects", BindingFlags.Instance | BindingFlags.NonPublic);
 
         internal static void Ensure()
         {
@@ -420,8 +418,8 @@ namespace BtrDrivable
         {
             try
             {
-                if (StaticObjectsField == null) return;
-                var list = StaticObjectsField.GetValue(proc) as IList;
+                if (proc == null || drop == null) return;
+                var list = proc._staticSynchronizableObjects;
                 if (list != null && list.Contains(drop)) list.Remove(drop);
             }
             catch { }
@@ -434,16 +432,13 @@ namespace BtrDrivable
                 var logic = drop != null ? drop.Logic as ClientAirDrop : null;
                 var srv = logic != null ? logic.OfflineServerLogic : null;
                 if (srv == null || srv._airdropSettings == null) return;
-                var src = srv._airdropSettings;
-                var mi = typeof(GlobalConfiguration.AirdropSettings).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
-                var clone = mi != null ? mi.Invoke(src, null) as GlobalConfiguration.AirdropSettings : null;
-                if (clone == null) return;
-                clone.ParachuteStartOpenHeight = 70;
-                clone.ParachuteEndOpenHeight = 50;
-                clone.PlaneAirdropDuration = 6;
-                srv._airdropSettings = clone;
-                float speed = (float)clone.ParachuteEndOpenHeight / Mathf.Max(1, clone.PlaneAirdropDuration);
-                Log($"BTR drop speed tuned: open {clone.ParachuteStartOpenHeight}-{clone.ParachuteEndOpenHeight}m, duration {clone.PlaneAirdropDuration}s, speed {speed:0.##}m/s");
+                var settings = srv._airdropSettings;
+                settings.ParachuteStartOpenHeight = 70;
+                settings.ParachuteEndOpenHeight = 50;
+                settings.PlaneAirdropDuration = 6;
+                srv._airdropSettings = settings;
+                float speed = (float)settings.ParachuteEndOpenHeight / Mathf.Max(1, settings.PlaneAirdropDuration);
+                Log($"BTR drop speed tuned: open {settings.ParachuteStartOpenHeight}-{settings.ParachuteEndOpenHeight}m, duration {settings.PlaneAirdropDuration}s, speed {speed:0.##}m/s");
             }
             catch (Exception e) { LogOnce("fast-drop", e); }
         }
@@ -463,8 +458,8 @@ namespace BtrDrivable
                 DrivableBtr.SilenceSoundPhrases(sound);
                 try
                 {
-                    var mi = typeof(BtrSoundController).GetMethod("method_6", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (mi != null) mi.Invoke(sound, null);
+                    var act = sound._unsubscribeOnDestroy;
+                    if (act != null) { act.Invoke(); sound._unsubscribeOnDestroy = null; }
                 }
                 catch { }
                 DrivableBtr.StartEngineSound(sound, view);
@@ -968,14 +963,14 @@ namespace BtrDrivable
     internal static class BtrDropContainerPatch
     {
         [HarmonyLib.HarmonyPrefix]
-        private static bool Prefix(AirdropSynchronizableObject container, string lootTemplateId, ref Task<bool> __result)
+        private static bool Prefix(AirdropSynchronizableObject container, string lootTemplateId, ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
         {
             try
             {
                 if (BtrSummonController.IsDropMarker(lootTemplateId))
                 {
                     BtrSummonController.OnDropContainerTaken(container);
-                    __result = Task.FromResult(true);
+                    __result = Il2CppSystem.Threading.Tasks.Task.FromResult(true);
                     return false;
                 }
             }

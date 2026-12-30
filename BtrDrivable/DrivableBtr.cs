@@ -5,11 +5,12 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using Audio.NPC.BtrDriver;
+using BSG.CameraEffects;
 using Audio.Vehicles;
 using Audio.Vehicles.BTR;
 using Comfort.Common;
-using Diz.Resources;
 using EFT;
+using Diz.Resources;
 using EFT.Ballistics;
 using EFT.CameraControl;
 using EFT.HealthSystem;
@@ -18,6 +19,8 @@ using EFT.RocketLauncher.Explosion;
 using EFT.Vehicle;
 using EFT.Vehicle.Vehicles;
 using UnityEngine;
+using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine.AI;
 
 namespace BtrDrivable
@@ -32,6 +35,7 @@ namespace BtrDrivable
 
     public partial class DrivableBtr : MonoBehaviour
     {
+        public DrivableBtr(IntPtr pointer) : base(pointer) { }
         private const float WheelDiameter = 57.5f;
         private const float WheelHeight = 0.65f;
         private const float WheelHeightOffset = -0.075f;
@@ -48,7 +52,7 @@ namespace BtrDrivable
         private const float HullCornerRadius = 0.50f;
         private const float HullLowerCornerRadius = 0.44f;
         private const float HullBottomY = HullCenterY - HullHalfHeight;
-        private const float HullTopY = HullCenterY + HullHalfHeight;
+        private const float HullTopY = HullCenterY + HullHalfHeight - 0.40f;
         private const float HullMidTopY = 2.55f;
         private const float HullTopHalfWidth = 1.12f;
         private const float HullTopHalfLength = 3.58f;
@@ -65,15 +69,16 @@ namespace BtrDrivable
         private const float CrashFeedbackMinSpeed = 5.0f;   // m/s (~18 km/h)
         private const float CrashFeedbackMaxSpeed = 11.5f;  // m/s (~41 km/h)
 
-        private float MaxVehicleHealth => _cfg != null ? Mathf.Max(1f, _cfg.VehicleHealth.Value) : 1000f;
-        private float MaxFuelLiters => _cfg != null ? Mathf.Max(1f, _cfg.FuelCapacity.Value) : 300f;
+        private float MaxVehicleHealth => (_cfg != null ? Mathf.Max(1f, _cfg.VehicleHealth.Value) : 1000f) * BtrUpgrades.ArmorHealthMul;
+        private float MaxFuelLiters => (_cfg != null ? Mathf.Max(1f, _cfg.FuelCapacity.Value) : 300f) * BtrUpgrades.FuelCapacityMul;
         private const float FuelPerResourceUnit = 3f;
         private const float RefuelRateLitersPerSec = 25f;
         private const float BtrArmorClass = 5;
         private const float BtrArmorPenThreshold = BtrArmorClass * 10f; // class 5 resistance: only penetration above 50 can damage
         private const float BallisticDamageScale = 0.35f;
         private const float ExplosionDamageScale = 2.4f;
-        private const float RearFireHealthThreshold = 0.2f;
+        private const float RearFireHealthThreshold = 0.3f;
+        private const float RearFireFadeOutSeconds = 2.5f;
         private const float RearFireMaxScale = 2.0f;
         private const float DefaultAimZoom = 0.45f;
         private const float ScopeCameraForwardOffset = 0.8f;
@@ -81,7 +86,7 @@ namespace BtrDrivable
         private const float DestroyedExplosionDelay = 20f;
         private const float PostExplosionFireFadeDelay = 30f;
         private const float PostExplosionFireFadeDuration = 10f;
-        private const float WreckSkinDarken = 0.78f;
+        private const float WreckSkinDarken = 0.45f;
         // Base-game RShG-2 rocket launcher (EFT 0.16): rocket ammo patron_725 and launcher weapon.
         private const string RocketAmmoTemplateId = "67446fdd752be02c220f27b3";
         private const string RocketLauncherTemplateId = "676bf44c5539167c3603e869";
@@ -189,6 +194,19 @@ namespace BtrDrivable
         private float _turretYaw, _turretPitch;
         private Vector3 _lastWheelPos;
         private float _hornCooldown;
+        private float _repairHold;
+        private float _repairCooldown;
+        private bool _repairHolding;
+        private AudioSource _repairSource;
+        private static AudioClip _repairClipCache;
+        private ParticleSystem[] _rearFireSystems;
+        private float[] _rearFireBaseAlpha;
+        private float _rearFireFadeOutStart = -1f;
+        private Il2CppStructArray<ParticleSystem.Particle> _fireFadeBuf;
+        private bool _extractionCountdownShown;
+        private float _extractHold;
+        private bool _extractHolding;
+        private bool _extracting;
         private int _visionMode;
 
         private bool _visionSnapValid;
@@ -204,6 +222,9 @@ namespace BtrDrivable
         private static Texture2D _thermalFullMask;
         private static IThermalVisionComponentTemplate _t7Template;
         private static bool _t7TemplateTried;
+        private static INightVisionComponentTemplate _nvTemplate;
+        private static bool _nvTemplateTried;
+        private static bool _visionDiagLogged;
         private bool _preBtrNvActive, _preBtrThermalActive;
 
         private Ammo _ammoMg, _ammoAgs;
@@ -246,6 +267,8 @@ namespace BtrDrivable
             public float shotLength = 0.12f;
             public bool active;
             public bool fallback;
+            public bool cannonFallback;
+            public MeshFilter meshFilter;
             public float scale = 1f;
         }
         private GameMuzzleFlash _mgGameFlash, _agsGameFlash;
@@ -256,12 +279,15 @@ namespace BtrDrivable
         private static AnimationCurve _mfMoveCurve, _mfJetLightCurve;
         private static readonly int _shotValsProp = Shader.PropertyToID("_ShotVals");
         private static Mesh _fallbackFlashMesh;
+        private static Mesh[] _fallbackFlashMeshes;
         private static Texture2D _fallbackFlashTex;
+        private static Texture2D _fallbackCannonTex;
+        private static Mesh _fallbackCannonMesh;
         private static Shader _fallbackFlashShader;
         private readonly List<TracerInstance> _mgTracers = new List<TracerInstance>();
         private readonly List<TracerInstance> _agsTracers = new List<TracerInstance>();
         private Transform _tracerRoot;
-        private readonly RaycastHit[] _tracerHitBuf = new RaycastHit[16];
+        private readonly Il2CppStructArray<RaycastHit> _tracerHitBuf = new Il2CppStructArray<RaycastHit>(16);
 
         private float _camYaw;
         private float _camPitch;
@@ -275,6 +301,12 @@ namespace BtrDrivable
         private float _baseFov;
         private float _currentFov;
         private float _nativeFov;
+        private static Camera.CameraCallback _preCullCallback;
+        private static bool _preCullHookReady;
+        private static bool _cameraHookDiagLogged;
+        private static bool _lateHookDiagLogged;
+        private static bool _renderStackHookDiagLogged;
+        private static int _lastChaseFrame = -1;
 
         private bool _useLookFallback;
         private bool _mouseAxisBroken;
@@ -307,6 +339,8 @@ namespace BtrDrivable
         private static RocketSettings _rocketExplosionPrefabSettings;
         private static AssetBundle _rocketExplosionBundle;
         private static bool _rocketExplosionSettingsTried;
+        private static Texture2D _fireballTexCache, _fireSmokeTexCache;
+        private static AudioClip _burningLoopClipCache;
         private Item _rocketExplosionAmmoItem;
         private Item _rocketExplosionWeaponItem;
         private ExplosionModel _activeRocketExplosion;
@@ -351,7 +385,7 @@ namespace BtrDrivable
         };
         private const float CompanionBoardDistance = 4.0f;
         private readonly List<PitCompanionState> _pitCompanions = new List<PitCompanionState>();
-        private readonly List<Renderer> _companionRendererBuf = new List<Renderer>(64);
+        private readonly Il2CppSystem.Collections.Generic.List<Renderer> _companionRendererBuf = new Il2CppSystem.Collections.Generic.List<Renderer>();
         private Transform _companionSeatRoot;
         private Transform[] _companionSeats;
         private float _nextPitScanAt;
@@ -373,20 +407,24 @@ namespace BtrDrivable
         private int _wheelCount;
         private float _wheelMountY = WheelHeight;
         private readonly Vector3[] _wheelLocal = new Vector3[8];
+        private readonly float[] _wheelRadius = new float[8];
         private readonly bool[] _wheelHit = new bool[8];
         private readonly float[] _wheelGroundY = new float[8];
         private readonly float[] _wheelCompPrev = new float[8];
         private readonly bool[] _wheelHadContact = new bool[8];
-        private readonly RaycastHit[] _rayBuf = new RaycastHit[32];
-        private readonly RaycastHit[] _boxHitBuf = new RaycastHit[32];
-        private readonly Collider[] _treeOverlapBuf = new Collider[128];
+        private readonly bool[] _suspensionWheel = new bool[8];
+        private int _suspensionWheelCount = 8;
+        private readonly Il2CppStructArray<RaycastHit> _rayBuf = new Il2CppStructArray<RaycastHit>(32);
+        private readonly Il2CppStructArray<RaycastHit> _boxHitBuf = new Il2CppStructArray<RaycastHit>(32);
+        private readonly Il2CppReferenceArray<Collider> _treeOverlapBuf = new Il2CppReferenceArray<Collider>(128);
         private int _hullMask;
+
 
         private IHealthController _protectedHc;
         private float _savedDamageCoeff;
         private bool _protected;
         private readonly List<Renderer> _hiddenRenderers = new List<Renderer>();
-        private readonly List<Renderer> _rendererScanBuf = new List<Renderer>(256);
+        private readonly Il2CppSystem.Collections.Generic.List<Renderer> _rendererScanBuf = new Il2CppSystem.Collections.Generic.List<Renderer>();
         private readonly List<Collider> _disabledHitColliders = new List<Collider>();
         private float _hideScanTimer;
 
@@ -405,9 +443,11 @@ namespace BtrDrivable
         public bool IsDestroyed => _destroyed;
         public bool IsHardcore => _cfg == null || _cfg.HardcoreMode.Value;
         public Player Occupant => _player;
+        internal bool IsScopeThermalActive => _scopeViewActive && _visionMode == 2;
+
         internal BTRSide CurrentSide => _side;
 
-        private float MaxSpeedMps => _cfg.MaxSpeedKmh.Value / 3.6f;
+        private float MaxSpeedMps => _cfg.MaxSpeedKmh.Value / 3.6f * BtrUpgrades.EngineSpeedMul;
 
         private static bool IsUiCursorActive => Cursor.visible && Cursor.lockState != CursorLockMode.Locked;
 
@@ -461,8 +501,22 @@ namespace BtrDrivable
 
             try
             {
-                var rb = GetComponent<Rigidbody>();
-                if (rb != null) { rb.isKinematic = true; rb.useGravity = false; }
+                foreach (var crb in GetComponentsInChildren<Rigidbody>(true))
+                {
+                    if (crb == null) continue;
+                    crb.isKinematic = true;
+                    crb.useGravity = false;
+                }
+                try
+                {
+                    foreach (var beh in GetComponentsInChildren<Behaviour>(true))
+                    {
+                        if (beh == null) continue;
+                        string tn = beh.GetType().Name;
+                        if (tn == "WheelCollider" || tn == "ArticulationBody") beh.enabled = false;
+                    }
+                }
+                catch { }
                 if (_view.suspension != null)
                 {
                     _view.suspension.SuspensionOff();
@@ -553,7 +607,19 @@ namespace BtrDrivable
             BuildWheelAnchors();
             SnapChassisToGround();
 
+            PreloadDamageAssets();
             Log($"setup done: wheels={AllWheels().Count} anchors={_wheelCount} mountY={_wheelMountY:0.###} seat=({_seatOffset.x:0.##},{_seatOffset.y:0.##},{_seatOffset.z:0.##})");
+        }
+
+        private void PreloadDamageAssets()
+        {
+            // Decode the burn textures / clip and load the rocket explosion settings up-front so the
+            // first burning frame / destruction explosion does not stall on file loads.
+            try { if (_fireballTexCache == null) _fireballTexCache = LoadEmbeddedTexture("fireball.png"); } catch { }
+            try { if (_fireSmokeTexCache == null) _fireSmokeTexCache = LoadEmbeddedTexture("fire_smoke.png"); } catch { }
+            try { if (_burningLoopClipCache == null) _burningLoopClipCache = LoadOriginalClip("burning_loop.wav"); } catch { }
+            try { if (_repairClipCache == null) _repairClipCache = LoadOriginalClip("repair_loop.wav"); } catch { }
+            try { EnsureRocketExplosionSettings(); } catch { }
         }
 
         private void SilenceDriverVoice()
@@ -566,10 +632,8 @@ namespace BtrDrivable
             try
             {
                 if (sound == null) return;
-                var fld = typeof(BtrSoundController).GetField("_phraseController", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (fld == null) return;
-                var old = fld.GetValue(sound) as IDisposable;
-                fld.SetValue(sound, NoopPhraseController.Instance);
+                var old = sound._phraseController;
+                sound._phraseController = NoopPhraseController.Instance;
                 try { old?.Dispose(); } catch { }
             }
             catch { }
@@ -599,18 +663,19 @@ namespace BtrDrivable
         private static void ForcePlayEngineLoops(VehicleMovementSoundContext ctx)
         {
             if (ctx == null) return;
-            string[] names = { "_lowEngineRpmLoopSource", "_highEngineRpmLoopSource", "_lowSpeedMovementLoopSource", "_highSpeedMovementLoopSource" };
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
-            for (int i = 0; i < names.Length; i++)
+            try
             {
-                try
-                {
-                    var fld = typeof(VehicleMovementSoundContext).GetField(names[i], flags);
-                    var src = fld != null ? fld.GetValue(ctx) as AudioSource : null;
-                    if (src != null && src.clip != null && !src.isPlaying) src.Play();
-                }
-                catch { }
+                AutoPlayLoop(ctx._lowEngineRpmLoopSource);
+                AutoPlayLoop(ctx._highEngineRpmLoopSource);
+                AutoPlayLoop(ctx._lowSpeedMovementLoopSource);
+                AutoPlayLoop(ctx._highSpeedMovementLoopSource);
             }
+            catch { }
+        }
+
+        private static void AutoPlayLoop(AudioSource src)
+        {
+            try { if (src != null && src.clip != null && !src.isPlaying) src.Play(); } catch { }
         }
 
         private sealed class NoopPhraseController : IPhraseController
@@ -662,6 +727,7 @@ namespace BtrDrivable
                 if (_muzzleTimer <= 0f) SetMuzzleFlashActive(false);
             }
             UpdateGameMuzzleFlashes();
+
 
             if (_player != null && (_mode == BtrMode.Entering || _mode == BtrMode.Exiting) && _side != null &&
                 _side._startPoint != null && (_player.BtrState == EPlayerBtrState.GoIn || _player.BtrState == EPlayerBtrState.GoOut))
@@ -725,9 +791,60 @@ namespace BtrDrivable
             UpdatePedestrianHits();
             UpdateTracers(dt);
             UpdateAudioState(throttle, occupied);
+            if (occupied) ApplyChaseCameraHook("update");
             if (occupied && _scopeViewActive && _visionMode == 2) KeepThermalFullscreen();
         }
 
+        private static EmptyEffectController GetEmptyEffects(ICameraManager cm)
+        {
+            try
+            {
+                var fx = cm != null ? cm.EffectsController : null;
+                return fx != null ? ((Il2CppObjectBase)fx).TryCast<EmptyEffectController>() : null;
+            }
+            catch { return null; }
+        }
+
+        private static INightVision GetNightVision(ICameraManager cm)
+        {
+            try
+            {
+                var fx = cm != null ? cm.EffectsController : null;
+                var ee = GetEmptyEffects(cm);
+                if (ee != null && ee._nightVisionController != null) return ee._nightVisionController;
+                return fx != null ? fx.NightVision : null;
+            }
+            catch { return null; }
+        }
+
+        private static IThermalVision GetThermalVision(ICameraManager cm)
+        {
+            try
+            {
+                var fx = cm != null ? cm.EffectsController : null;
+                var ee = GetEmptyEffects(cm);
+                if (ee != null && ee._thermalVisionController != null) return ee._thermalVisionController;
+                return fx != null ? fx.ThermalVision : null;
+            }
+            catch { return null; }
+        }
+
+        private static INightVisionComponentTemplate GetNightVisionTemplate()
+        {
+            if (_nvTemplate != null) return _nvTemplate;
+            if (_nvTemplateTried) return _nvTemplate;
+            _nvTemplateTried = true;
+            try
+            {
+                var factory = Singleton<ItemFactory>.Instance;
+                if (factory == null) return null;
+                var item = factory.CreateItem(MongoID.Generate(), "5c0558060db834001b735271", null);
+                var comp = item != null ? item.GetItemComponent<NightVisionComponent>() : null;
+                if (comp != null) _nvTemplate = comp.Template;
+            }
+            catch { }
+            return _nvTemplate;
+        }
         private static Texture2D GetThermalFullMask()
         {
             if (_thermalFullMask == null)
@@ -742,21 +859,62 @@ namespace BtrDrivable
             return _thermalFullMask;
         }
 
+        private static NightVisionController AsNightController(INightVision nv)
+        {
+            try { return nv != null ? ((Il2CppObjectBase)nv).TryCast<NightVisionController>() : null; }
+            catch { return null; }
+        }
+
+        private static ThermalVisionController AsThermalController(IThermalVision tv)
+        {
+            try { return tv != null ? ((Il2CppObjectBase)tv).TryCast<ThermalVisionController>() : null; }
+            catch { return null; }
+        }
+
+        private static void SetNightImmediate(INightVision nv, bool on)
+        {
+            if (nv == null) return;
+            try
+            {
+                var c = AsNightController(nv);
+                if (c != null) { c.StartSwitch(on); c.FastForwardSwitch(); return; }
+            }
+            catch { }
+            try { nv.StartSwitch(on); nv.FastForwardSwitch(); } catch { }
+        }
+
+        private static void SetThermalImmediate(IThermalVision tv, bool on)
+        {
+            if (tv == null) return;
+            try
+            {
+                var c = AsThermalController(tv);
+                if (c != null) { c.StartSwitch(on); c.FastForwardSwitch(); return; }
+            }
+            catch { }
+            try { tv.StartSwitch(on); tv.FastForwardSwitch(); } catch { }
+        }
+
+        private static void ForceThermalFullMask(IThermalVision tv)
+        {
+            try
+            {
+                var c = AsThermalController(tv);
+                var mask = c != null ? c._textureMaskEffect : null;
+                if (mask == null) return;
+                // TextureMask is the dark scope-mask overlay. Disabling it leaves the thermal image untouched
+                // while removing the circular cutout; replacing its texture with white blacks the whole screen.
+                try { if (mask.IsEnabled) mask.IsEnabled = false; } catch { }
+            }
+            catch { }
+        }
         private void KeepThermalFullscreen()
         {
             try
             {
                 var cm = CameraManager.Instance;
-                var tv = cm != null ? cm.ThermalVision : null;
-                if (tv == null) return;
-                var util = tv.ThermalVisionUtilities;
-                if (util != null && util.MaskDescription != null && util.MaskDescription.Mask != _thermalFullMask)
-                {
-                    util.MaskDescription.Mask = GetThermalFullMask();
-                    util.MaskDescription.MaskSize = 1f;
-                    tv.SetMaterialProperties();
-                }
-                if (tv.TextureMask != null && tv.TextureMask.enabled) tv.TextureMask.enabled = false;
+                var tv = GetThermalVision(cm);
+                if (tv != null) ForceThermalFullMask(tv);
             }
             catch { }
         }
@@ -764,7 +922,11 @@ namespace BtrDrivable
         private void LateUpdate()
         {
             if (_mode == BtrMode.Occupied && _scopeViewActive && _visionMode == 2) KeepThermalFullscreen();
-            if (_player == null) return;
+            if (_player == null)
+            {
+                if (_mode == BtrMode.Occupied) ApplyChaseCameraHook("own-late");
+                return;
+            }
             if (_mode == BtrMode.Occupied && _player.BtrState == EPlayerBtrState.Inside && _seatAnchor != null)
             {
                 var t = _player.Transform.Original;
@@ -777,6 +939,9 @@ namespace BtrDrivable
                 _player.Teleport(_seatAnchor.position);
                 SyncPlayerOrientationToCamera(_player);
             }
+            // Keep the camera sync AFTER seating/orientation so Player.CameraPosition matches the chase view
+            // for systems that read it in their own LateUpdate (e.g. 3D sound indicators).
+            if (_mode == BtrMode.Occupied) ApplyChaseCameraHook("own-late");
         }
 
         private void SyncPlayerOrientationToCamera(Player p)
@@ -797,6 +962,7 @@ namespace BtrDrivable
         private void OnDestroy()
         {
             try { if (_tracerRoot != null) Destroy(_tracerRoot.gameObject); } catch { }
+            try { if (_repairSource != null) _repairSource.Stop(); } catch { }
             try { ClearWreckClonedMaterials(); } catch { }
             try { if (_activeRocketSound != null) _activeRocketSound.Release(); } catch { }
             try { if (_activeRocketExplosion != null) _activeRocketExplosion.Dispose(); } catch { }
@@ -809,7 +975,7 @@ namespace BtrDrivable
         {
             bool engineDead = _destroyed || _fuel <= 0.001f;
             float maxF = MaxSpeedMps;
-            float maxR = _cfg.ReverseSpeedKmh.Value / 3.6f;
+            float maxR = _cfg.ReverseSpeedKmh.Value / 3.6f * BtrUpgrades.EngineSpeedMul;
             float accel = _cfg.Acceleration.Value;
             float brake = _cfg.BrakeDeceleration.Value;
 
@@ -860,8 +1026,8 @@ namespace BtrDrivable
             _view.CurrentSpeed = Mathf.Abs(cur);
 
             float speedFactor = Mathf.Clamp01(Mathf.Abs(cur) / Mathf.Max(1f, maxF));
-            float maxAngle = Mathf.Lerp(_cfg.SteeringLow.Value, _cfg.SteeringHigh.Value, speedFactor);
-            _steerAngle = Mathf.MoveTowards(_steerAngle, steerIn * maxAngle, _cfg.SteeringSpeed.Value * dt);
+            float maxAngle = Mathf.Lerp(_cfg.SteeringLow.Value, _cfg.SteeringHigh.Value, speedFactor) * BtrUpgrades.SteeringMul;
+            _steerAngle = Mathf.MoveTowards(_steerAngle, steerIn * maxAngle, _cfg.SteeringSpeed.Value * BtrUpgrades.SteeringMul * dt);
             float desiredYawRate = 0f;
             if (!_airborne && Mathf.Abs(cur) > 0.05f)
                 desiredYawRate = (cur / Mathf.Max(0.5f, _cfg.WheelBase.Value)) * Mathf.Tan(_steerAngle * Mathf.Deg2Rad) * Mathf.Rad2Deg;
@@ -916,6 +1082,7 @@ namespace BtrDrivable
                         PlayCrashSound(f);
                         if (_cfg.VerboseLog.Value) Log($"impact: speed={impact:0.0} f={f:0.00}");
                     }
+
                 }
             }
 
@@ -936,6 +1103,25 @@ namespace BtrDrivable
                 Vector3 lp = transform.InverseTransformPoint(w.transform.position);
                 if (float.IsNaN(lp.x) || float.IsNaN(lp.z)) continue;
                 _wheelLocal[_wheelCount] = new Vector3(lp.x, 0f, lp.z);
+                // Model-matched wheel radius: the wheel AABB half-height equals the wheel circle radius.
+                float rad = 0f;
+                try
+                {
+                    var rs = w.GetComponentsInChildren<Renderer>(true);
+                    if (rs != null)
+                    {
+                        for (int ri = 0; ri < rs.Length; ri++)
+                        {
+                            var rr = rs[ri];
+                            if (rr == null) continue;
+                            float ry = rr.bounds.extents.y;
+                            if (ry > rad) rad = ry;
+                        }
+                    }
+                }
+                catch { }
+                if (rad < 0.05f) rad = 0.5f;
+                _wheelRadius[_wheelCount] = Mathf.Clamp(rad, 0.25f, 1.0f);
                 sumMountY += lp.y;
                 _wheelCount++;
             }
@@ -949,7 +1135,7 @@ namespace BtrDrivable
                     new Vector3(-1.334f, 0f, -1.224f), new Vector3(1.342f, 0f, -1.224f),
                     new Vector3(-1.307f, 0f, -2.737f), new Vector3(1.342f, 0f, -2.737f)
                 };
-                for (int i = 0; i < fallback.Length; i++) _wheelLocal[i] = fallback[i];
+                for (int i = 0; i < fallback.Length; i++) { _wheelLocal[i] = fallback[i]; _wheelRadius[i] = 0.5f; }
                 _wheelCount = fallback.Length;
                 _wheelMountY = WheelHeight;
             }
@@ -965,13 +1151,23 @@ namespace BtrDrivable
                 _wheelHit[i] = false;
             }
 
+            for (int i = 0; i < 8; i++) _suspensionWheel[i] = false;
+            _suspensionWheelCount = 0;
+            // All eight wheels take part in the suspension / ground detection (8x8 full-circle wheel casting).
+            for (int i = 0; i < _wheelCount; i++)
+            {
+                _suspensionWheel[i] = true;
+                _suspensionWheelCount++;
+            }
+
             var sb = new StringBuilder();
             for (int i = 0; i < _wheelCount; i++)
             {
                 if (i > 0) sb.Append(' ');
-                sb.Append('(').Append(_wheelLocal[i].x.ToString("0.##")).Append(',').Append(_wheelLocal[i].z.ToString("0.##")).Append(')');
+                sb.Append('(').Append(_wheelLocal[i].x.ToString("0.##")).Append(',').Append(_wheelLocal[i].z.ToString("0.##"))
+                  .Append(",r").Append(_wheelRadius[i].ToString("0.##")).Append(')');
             }
-            Log("wheel anchors: " + sb);
+            Log($"wheel anchors ({_suspensionWheelCount}/{_wheelCount} suspension): " + sb);
         }
 
         private void SnapChassisToGround()
@@ -987,17 +1183,19 @@ namespace BtrDrivable
             Vector3 basePos = transform.position;
             int n = 0;
             float sumX = 0f, sumZ = 0f, sumG = 0f;
+            Vector3 snapFwd = yawRot * Vector3.forward;
             for (int i = 0; i < _wheelCount; i++)
             {
+                if (!_suspensionWheel[i]) { _wheelHit[i] = false; continue; }
                 Vector3 anchor = basePos + yawRot * _wheelLocal[i];
-                Vector3 origin = new Vector3(anchor.x, basePos.y + 4.5f, anchor.z);
-                if (RaycastWorld(origin, Vector3.down, 30f, out RaycastHit hit, false, true))
+                float wRadius = _wheelRadius[i] > 0.05f ? _wheelRadius[i] : 0.5f;
+                if (WheelGroundCast(anchor, basePos.y + 1.0f, snapFwd, wRadius, out float snapGy))
                 {
                     _wheelHit[i] = true;
-                    _wheelGroundY[i] = hit.point.y;
+                    _wheelGroundY[i] = snapGy;
                     sumX += _wheelLocal[i].x;
                     sumZ += _wheelLocal[i].z;
-                    sumG += hit.point.y;
+                    sumG += snapGy;
                     n++;
                 }
                 else _wheelHit[i] = false;
@@ -1062,14 +1260,16 @@ namespace BtrDrivable
                 return;
             }
 
+            int activeWheelCount = Mathf.Max(1, _suspensionWheelCount);
             float springTime = Mathf.Clamp(_cfg.SuspensionSpringTime.Value, 0.06f, 0.5f);
             float omega = 1.5f / springTime;
-            const float mass = 1f;
-            const float inertiaPitch = 6.8f;
-            const float inertiaRoll = 1.7f;
-            float k = omega * omega * mass / _wheelCount;
-            float c = 2f * 0.75f * omega * mass / _wheelCount;
-            float restCompression = 9.81f / (_wheelCount * k);
+            const float mass = 2.8f;
+            const float gravity = 13.5f;
+            const float inertiaPitch = 12.5f;
+            const float inertiaRoll = 3.3f;
+            float k = omega * omega * mass / activeWheelCount;
+            float c = 2f * 1.08f * omega * mass / activeWheelCount;
+            float restCompression = mass * gravity / (activeWheelCount * k);
             float restDist = _wheelMountY + GroundOffset + restCompression;
             const float maxCompression = 1.0f;
             float maxTilt = Mathf.Clamp(_cfg.SuspensionMaxTilt.Value, 10f, 45f);
@@ -1086,11 +1286,17 @@ namespace BtrDrivable
 
             for (int i = 0; i < _wheelCount; i++)
             {
+                if (!_suspensionWheel[i])
+                {
+                    _wheelHit[i] = false;
+                    _wheelHadContact[i] = false;
+                    continue;
+                }
                 Vector3 local = _wheelLocal[i];
                 Vector3 anchorWorld = basePos + curRot * new Vector3(local.x, 0f, local.z);
                 Vector3 mountWorld = anchorWorld + curRot * (Vector3.up * _wheelMountY);
-                Vector3 origin = new Vector3(mountWorld.x, mountWorld.y + 1.5f, mountWorld.z);
-                if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit, false, true))
+                float wRadius = _wheelRadius[i] > 0.05f ? _wheelRadius[i] : 0.5f;
+                if (!WheelGroundCast(anchorWorld, mountWorld.y + 1.5f, localForward, wRadius, out float groundY))
                 {
                     _wheelHit[i] = false;
                     _wheelHadContact[i] = false;
@@ -1099,7 +1305,6 @@ namespace BtrDrivable
 
                 _wheelHit[i] = true;
                 anyGround = true;
-                float groundY = hit.point.y;
                 _wheelGroundY[i] = groundY;
                 float d = mountWorld.y - groundY;
                 if (d > restDist + 0.05f)
@@ -1131,9 +1336,9 @@ namespace BtrDrivable
             bool wasAirborne = _airborne;
             _airborne = contacts == 0;
 
-            float ay = totalForce / mass - 9.81f;
+            float ay = totalForce / mass - gravity;
             _suspVelY += ay * dt;
-            _suspVelY = Mathf.Clamp(_suspVelY, -40f, 12f);
+            _suspVelY = Mathf.Clamp(_suspVelY, -40f, contacts > 0 ? 4.5f : 10f);
 
             _suspPitchVel += (torquePitch / inertiaPitch) * Mathf.Rad2Deg * dt;
             _suspRollVel += (torqueRoll / inertiaRoll) * Mathf.Rad2Deg * dt;
@@ -1250,7 +1455,6 @@ namespace BtrDrivable
             }
             return _hullMask;
         }
-
         private static bool IsWalkableHit(RaycastHit h)
         {
             if (h.collider == null) return false;
@@ -1259,10 +1463,17 @@ namespace BtrDrivable
             return layer == LayersMaskController.TerrainLayer || layer == LayersMaskController.LowPolyColliderLayer;
         }
 
+        private static CapsuleCollider AsCapsuleCollider(Collider c)
+        {
+            if (c == null) return null;
+            try { return c.TryCast<CapsuleCollider>(); } catch { return null; }
+        }
+
         private static bool IsTreeCapsule(Collider c)
         {
             // Unity terrain tree colliders are tall, thick capsules that are often larger than the visible trunk.
-            if (!(c is CapsuleCollider)) return false;
+            var cap = AsCapsuleCollider(c);
+            if (cap == null) return false;
             Bounds b = c.bounds;
             return b.size.y >= 4f && Mathf.Max(b.extents.x, b.extents.z) >= 0.22f;
         }
@@ -1298,7 +1509,9 @@ namespace BtrDrivable
                 for (int i = 0; i < count; i++)
                 {
                     var col = _treeOverlapBuf[i];
-                    if (col == null || !(col is CapsuleCollider cap)) continue;
+                    if (col == null) continue;
+                    var cap = AsCapsuleCollider(col);
+                    if (cap == null) continue;
                     if (col.transform.IsChildOf(transform) || !IsTreeCapsule(col)) continue;
                     Bounds b = col.bounds;
                     float scl = Mathf.Max(Mathf.Abs(col.transform.lossyScale.x), Mathf.Abs(col.transform.lossyScale.z));
@@ -1503,6 +1716,7 @@ namespace BtrDrivable
             }
 
             return any;
+
         }
 
         private void TryHullBoxCast(Vector3 center, Vector3 halfExtents, Quaternion rotation, Vector3 dir, float castDist, int mask,
@@ -1652,6 +1866,26 @@ namespace BtrDrivable
             return any;
         }
 
+        private static readonly float[] WheelCircleOffsets = { 0f, 0.5f, -0.5f, 1f, -1f };
+
+        // Full-circle wheel ground detection: samples the wheel circle (projected onto the ground plane) at the
+        // centre and along the circular rim (±0.5r, ±r) and returns the highest ground under the wheel.
+        private bool WheelGroundCast(Vector3 center, float topY, Vector3 forward, float radius, out float groundY)
+        {
+            groundY = 0f;
+            float bestY = float.MinValue;
+            bool any = false;
+            for (int k = 0; k < WheelCircleOffsets.Length; k++)
+            {
+                Vector3 p = center + forward * (WheelCircleOffsets[k] * radius);
+                Vector3 origin = new Vector3(p.x, topY, p.z);
+                if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit, false, true)) continue;
+                if (!any || hit.point.y > bestY) { bestY = hit.point.y; any = true; }
+            }
+            groundY = bestY;
+            return any;
+        }
+
         private void UpdateWheels()
         {
             bool moved = (transform.position - _lastWheelPos).sqrMagnitude > 5e-5f;
@@ -1705,6 +1939,192 @@ namespace BtrDrivable
             if (Input.GetKeyDown(_cfg.VisionKey.Value)) CycleVisionMode();
             _refuelActive = false;
             if (Input.GetKey(_cfg.RefuelKey.Value)) RefuelFromInventory(dt);
+            UpdateRepairSystem(dt);
+            UpdateTerrainMapExtraction(dt);
+        }
+
+        private void UpdateTerrainMapExtraction(float dt)
+        {
+            bool wasHolding = _extractHolding;
+            _extractHolding = false;
+            if (!BtrUpgrades.TerrainMapUnlocked) { _extractHold = 0f; HideExtractionCountdownUi(true); return; }
+            if (_destroyed || _player == null || _extracting) { _extractHold = 0f; HideExtractionCountdownUi(true); return; }
+            if (!Input.GetKey(_cfg.ExtractKey.Value))
+            {
+                _extractHold = 0f;
+                HideExtractionCountdownUi(true);
+                return;
+            }
+            if (!wasHolding) ShowExtractionCountdownUi();
+            _extractHold += dt;
+            _extractHolding = true;
+            if (_extractHold >= BtrUpgrades.ExtractHoldSeconds)
+            {
+                _extractHold = 0f;
+                _extractHolding = false;
+                HideExtractionCountdownUi(true);
+                BeginTerrainMapExtraction();
+            }
+        }
+
+        private void ShowExtractionCountdownUi()
+        {
+            if (_extractionCountdownShown) return;
+            _extractionCountdownShown = true;
+            Log("terrain map: extraction countdown started");
+        }
+
+        private void HideExtractionCountdownUi(bool close)
+        {
+            if (!_extractionCountdownShown) return;
+            _extractionCountdownShown = false;
+        }
+
+        private void BeginTerrainMapExtraction()
+        {
+            if (_extracting) return;
+            _extracting = true;
+            Log("terrain map: extraction requested");
+            try { StartCoroutine(TerrainMapExtractionRoutine()); }
+            catch (Exception e) { LogOnce("terrain-extract", e); _extracting = false; }
+        }
+
+        private IEnumerator TerrainMapExtractionRoutine()
+        {
+            var player = _player;
+            if (player == null) { _extracting = false; yield break; }
+
+            CommonAssets.Scripts.Game.EndByExitTrigerScenario scenario = null;
+            EFT.Interactive.ExfiltrationPoint point = null;
+            string exitName = "BTR";
+            try { scenario = UnityEngine.Object.FindObjectOfType<CommonAssets.Scripts.Game.EndByExitTrigerScenario>(); } catch { }
+            try
+            {
+                if (scenario != null && scenario._exitTriggers != null)
+                {
+                    float best = float.MaxValue;
+                    for (int i = 0; i < scenario._exitTriggers.Length; i++)
+                    {
+                        var ep = scenario._exitTriggers[i];
+                        if (ep == null) continue;
+                        EFT.Interactive.EExfiltrationStatus st;
+                        try { st = ep.Status; } catch { continue; }
+                        if (st != EFT.Interactive.EExfiltrationStatus.RegularMode && st != EFT.Interactive.EExfiltrationStatus.AwaitsManualActivation) continue;
+                        float d = (ep.transform.position - player.Position).sqrMagnitude;
+                        if (d < best) { best = d; point = ep; }
+                    }
+                }
+            }
+            catch (Exception e) { Log("terrain map: exit point search failed: " + e.Message); }
+            if (point != null)
+            {
+                try { if (point.Settings != null && !string.IsNullOrEmpty(point.Settings.Name)) exitName = point.Settings.Name; } catch { }
+                try { scenario.StartExtraction(point, player); } catch (Exception e) { Log("terrain map: StartExtraction failed: " + e.Message); }
+            }
+            Log("terrain map: extracting via '" + exitName + "'");
+
+            // Direct session stop: the same call the game itself uses to finish a raid as Survived
+            // (also used by other SPT5 client extraction mods). Instant - no zone/timer involved.
+            bool stopped = false;
+            try
+            {
+                var abstractGame = Singleton<AbstractGame>.Instance;
+                CommonAssets.Scripts.Game.EndByExitTrigerScenario.IGame ig = null;
+                if (abstractGame != null && abstractGame is CommonAssets.Scripts.Game.EndByExitTrigerScenario.IGame)
+                    ig = (CommonAssets.Scripts.Game.EndByExitTrigerScenario.IGame)(object)abstractGame;
+                if (ig != null)
+                {
+                    ig.StopSession(player.ProfileId, ExitStatus.Survived, exitName);
+                    stopped = true;
+                    Log("terrain map: StopSession(Survived) requested");
+                }
+                else
+                {
+                    Log("terrain map: AbstractGame does not implement IGame");
+                }
+            }
+            catch (Exception e) { Log("terrain map: StopSession failed: " + e.Message); }
+
+            float t = 0f;
+            while (t < 1.2f && _player != null && _mode == BtrMode.Occupied)
+            {
+                t += Time.unscaledDeltaTime;
+                yield return null;
+            }
+
+            if (!stopped && _player != null && _mode == BtrMode.Occupied && point != null)
+            {
+                Log("terrain map: StopSession unavailable - forcing point.Proceed");
+                try { point.Proceed(_player, true); } catch (Exception e) { Log("terrain map: Proceed failed: " + e.Message); }
+                float t2 = 0f;
+                while (t2 < 1.0f && _player != null && _mode == BtrMode.Occupied)
+                {
+                    t2 += Time.unscaledDeltaTime;
+                    yield return null;
+                }
+            }
+            _extracting = false;
+        }
+
+        private void UpdateRepairSystem(float dt)
+        {
+            UpdateRepairLogic(dt);
+            UpdateRepairSound();
+        }
+
+        private void UpdateRepairSound()
+        {
+            try
+            {
+                if (_repairHolding)
+                {
+                    if (_repairSource == null)
+                    {
+                        if (_repairClipCache == null) _repairClipCache = LoadOriginalClip("repair_loop.wav");
+                        if (_repairClipCache == null) return;
+                        var go = new GameObject("BtrRepairSound");
+                        go.transform.SetParent(transform, false);
+                        _repairSource = go.AddComponent<AudioSource>();
+                        _repairSource.clip = _repairClipCache;
+                        _repairSource.loop = true;
+                        _repairSource.playOnAwake = false;
+                        _repairSource.spatialBlend = 1f;
+                        _repairSource.minDistance = 3f;
+                        _repairSource.maxDistance = 25f;
+                        _repairSource.rolloffMode = AudioRolloffMode.Linear;
+                        _repairSource.dopplerLevel = 0f;
+                        _repairSource.volume = 0.7f;
+                    }
+                    if (!_repairSource.isPlaying) _repairSource.Play();
+                }
+                else if (_repairSource != null && _repairSource.isPlaying)
+                {
+                    _repairSource.Stop();
+                }
+            }
+            catch (Exception e) { LogOnce("repair-sound", e); }
+        }
+
+        private void UpdateRepairLogic(float dt)
+        {
+            if (_repairCooldown > 0f) _repairCooldown = Mathf.Max(0f, _repairCooldown - dt);
+            _repairHolding = false;
+            if (!BtrUpgrades.RepairUnlocked) { _repairHold = 0f; return; }
+            if (_destroyed || _player == null) { _repairHold = 0f; return; }
+            float maxHp = MaxVehicleHealth;
+            if (_health >= maxHp - 0.5f || _repairCooldown > 0f) { _repairHold = 0f; return; }
+            if (!Input.GetKey(_cfg.RepairKey.Value)) { _repairHold = 0f; return; }
+            _repairHolding = true;
+            _repairHold += dt;
+            if (_repairHold >= BtrUpgrades.RepairHoldSeconds)
+            {
+                float before = _health;
+                _health = Mathf.Min(maxHp, _health + maxHp * BtrUpgrades.RepairHealFraction);
+                _repairHold = 0f;
+                _repairHolding = false;
+                _repairCooldown = BtrUpgrades.RepairCooldownSeconds;
+                Log($"emergency repair: hull {before:0} -> {_health:0}");
+            }
         }
 
         private void UpdateVehicleSystems(float dt, bool occupied, float throttle)
@@ -1837,17 +2257,18 @@ namespace BtrDrivable
             ApplyVehicleDamage(rawDamage * BallisticDamageScale, "ballistic");
         }
 
-        internal void OnWorldExplosion(Vector3 explosionPosition, IExplosiveItem item, string throwerProfileId)
+        internal void OnWorldExplosion(Vector3 explosionPosition, IExplosiveItem item, int throwerRaidId)
         {
             if (_destroyed || item == null) return;
             // Ignore explosions caused by the BTR gunner's own weapon.
-            string ownerProfileId = _player != null ? _player.ProfileId : null;
-            if (string.IsNullOrEmpty(ownerProfileId))
+            int ownerRaidId = _player != null ? _player.RaidId : 0;
+            if (ownerRaidId == 0)
             {
-                try { var main = Singleton<GameWorld>.Instance != null ? Singleton<GameWorld>.Instance.MainPlayer : null; if (main != null) ownerProfileId = main.ProfileId; } catch { }
+                try { var main = Singleton<GameWorld>.Instance != null ? Singleton<GameWorld>.Instance.MainPlayer : null; if (main != null) ownerRaidId = main.RaidId; } catch { }
             }
-            if (!string.IsNullOrEmpty(ownerProfileId) && !string.IsNullOrEmpty(throwerProfileId) &&
-                string.Equals(throwerProfileId, ownerProfileId, StringComparison.OrdinalIgnoreCase)) return;
+            // Ignore explosions caused by the BTR gunner's own weapon: only while the player is actually
+            // seated in the BTR. When the player is on foot, their own grenades must be able to hurt the hull.
+            if (_mode == BtrMode.Occupied && ownerRaidId != 0 && throwerRaidId != 0 && throwerRaidId == ownerRaidId) return;
             float maxDist = item.MaxExplosionDistance;
             if (maxDist <= 0.01f) return;
             float minDist = item.MinExplosionDistance;
@@ -1867,6 +2288,7 @@ namespace BtrDrivable
             if (damage <= 0f) return;
             if (Time.time - _lastExplosionDamageTime < 0.05f) return;
             _lastExplosionDamageTime = Time.time;
+            Log($"explosion hit: dist={dist:0.0} max={maxDist:0.0} strength={strength:0} -> damage={damage:0}");
             ApplyVehicleDamage(damage, "explosion");
         }
 
@@ -1884,6 +2306,8 @@ namespace BtrDrivable
             _health = Mathf.Max(0f, _health - amount);
             if (_cfg != null && _cfg.VerboseLog.Value)
                 Log($"damage {amount:0} ({source}) -> hull {_health:0}/{MaxVehicleHealth:0}");
+            else if (source == "explosion" || source == "mine")
+                Log($"hull {_health:0}/{MaxVehicleHealth:0} after {source} damage {amount:0}");
             if (_health <= 0f) DestroyVehicle();
         }
 
@@ -1936,7 +2360,9 @@ namespace BtrDrivable
             try
             {
                 string resolved = string.IsNullOrEmpty(skinName) ? "Cleare" : skinName.Trim();
-                GameObject prefab = BtrDrivableManager.LoadPrefab(ref resolved);
+                // Wrecks always use the dirty donor variant (not the garage-selected appearance);
+                // the normal (non-darken) path restores the garage-selected skin.
+                GameObject prefab = darken ? LoadVariantPrefabByName(resolved) : BtrDrivableManager.LoadPrefab(ref resolved);
                 if (prefab == null)
                 {
                     Log("skin prefab not found: " + skinName);
@@ -2011,45 +2437,30 @@ namespace BtrDrivable
             }
         }
 
+        private static GameObject LoadVariantPrefabByName(string name)
+        {
+            string[] known = { name, "HeavyDirt", "Dirt", "Cleare" };
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < known.Length; i++)
+            {
+                string k = known[i];
+                if (string.IsNullOrEmpty(k) || !seen.Add(k)) continue;
+                try
+                {
+                    var p = Resources.Load<GameObject>("BTRTemplates/Client/BTRView/Variants/" + k + "/BTRView" + k);
+                    if (p != null) return p;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         private int DarkenWreckMaterial(Material clone, Material src, Dictionary<Texture, Texture> texCache)
         {
             if (clone == null) return 0;
             int count = 0;
-            string[] texProps = { "_MainTex", "_BaseMap", "_Albedo" };
-            for (int i = 0; i < texProps.Length; i++)
-            {
-                try
-                {
-                    if (!clone.HasProperty(texProps[i])) continue;
-                    Texture srcTex = src != null ? src.GetTexture(texProps[i]) : null;
-                    if (srcTex == null) srcTex = clone.GetTexture(texProps[i]);
-                    if (srcTex == null) continue;
-                    Texture2D dark = null;
-                    if (texCache.TryGetValue(srcTex, out Texture cached) && cached != null)
-                    {
-                        dark = cached as Texture2D;
-                    }
-                    else
-                    {
-                        dark = CreateDarkenedTexture(srcTex, WreckSkinDarken);
-                        if (dark != null)
-                        {
-                            texCache[srcTex] = dark;
-                            _wreckClonedTextures.Add(dark);
-                        }
-                    }
-                    if (dark != null)
-                    {
-                        clone.SetTexture(texProps[i], dark);
-                        count++;
-                        break;
-                    }
-                }
-                catch { }
-            }
-            if (count > 0) return count;
-
-            // Fallback when the material has no usable albedo texture.
+            // Colour-property darkening only. Cloning + darkening the 2K albedo textures with a per-pixel
+            // loop on the explosion frame caused a multi-second stall, so textures are left untouched.
             string[] props = { "_Color", "_BaseTintColor", "_BaseColor", "_MainColor", "_TintColor", "_Tint", "_MainTint" };
             for (int i = 0; i < props.Length; i++)
             {
@@ -2223,10 +2634,8 @@ namespace BtrDrivable
                 }
                 if (prefab == null && _rocketExplosionBundle != null)
                 {
-                    var gos = _rocketExplosionBundle.LoadAllAssets<GameObject>();
-                    for (int i = 0; i < gos.Length; i++)
+                    foreach (var go in LoadBundleAssets<GameObject>(_rocketExplosionBundle))
                     {
-                        var go = gos[i];
                         if (go == null) continue;
                         if (go.GetComponentInChildren<RocketSettings>(true) != null) { prefab = go; break; }
                     }
@@ -2307,7 +2716,7 @@ namespace BtrDrivable
             }
             else
             {
-                try { Singleton<Systems.Effects.Effects>.Instance.EmitGrenade("smallgrenade_expl", center, Vector3.up); }
+                try { Singleton<Il2CppSystems.Effects.Effects>.Instance.EmitGrenade("smallgrenade_expl", center, Vector3.up); }
                 catch (Exception e) { LogOnce("rocket-explosion-fallback", e); }
                 yield return new WaitForSeconds(0.1f);
             }
@@ -2345,35 +2754,113 @@ namespace BtrDrivable
                 try { _rearFireRoot = CreateRearFireEffect(); } catch (Exception e) { LogOnce("rear-fire", e); }
             }
             if (_rearFireRoot == null) return;
-            if (burning != _rearFireActive)
+            if (burning)
             {
-                _rearFireActive = burning;
-                try { _rearFireRoot.gameObject.SetActive(burning); } catch { }
-                if (burning)
+                if (!_rearFireActive)
                 {
+                    _rearFireActive = true;
+                    try { _rearFireRoot.gameObject.SetActive(true); } catch { }
+                    SetRearFireEmitting(true);
                     try { if (_burnSource != null && !_burnSource.isPlaying) _burnSource.Play(); } catch { }
+                    Log("rear fire enabled");
                 }
-                else
-                {
-                    try { if (_burnSource != null) _burnSource.Stop(); } catch { }
-                }
-                Log(burning ? "rear fire enabled" : "rear fire disabled");
+                _rearFireFadeOutStart = -1f;
             }
-            if (!burning) return;
+            else
+            {
+                if (_rearFireActive)
+                {
+                    // Repaired above the threshold: fade the fire out smoothly instead of cutting it.
+                    _rearFireActive = false;
+                    _rearFireFadeOutStart = Time.time;
+                    SetRearFireEmitting(false);
+                    Log("rear fire fading out");
+                }
+                if (_rearFireFadeOutStart < 0f)
+                {
+                    try { if (_rearFireRoot.gameObject.activeSelf) _rearFireRoot.gameObject.SetActive(false); } catch { }
+                    return;
+                }
+                float fadeT = Mathf.Clamp01((Time.time - _rearFireFadeOutStart) / RearFireFadeOutSeconds);
+                fade *= 1f - fadeT;
+                if (fadeT >= 1f)
+                {
+                    _rearFireFadeOutStart = -1f;
+                    try { _rearFireRoot.gameObject.SetActive(false); } catch { }
+                    try { if (_burnSource != null) _burnSource.Stop(); } catch { }
+                    Log("rear fire disabled");
+                    return;
+                }
+            }
 
-            float missing = Mathf.Clamp01(1f - _health / (MaxVehicleHealth * RearFireHealthThreshold));
-            float sizeScale = Mathf.Lerp(1f, RearFireMaxScale, missing) * fade;
+            float missing2 = Mathf.Clamp01(1f - _health / (MaxVehicleHealth * RearFireHealthThreshold));
+            float sizeScale = Mathf.Lerp(1f, RearFireMaxScale, missing2) * fade;
             _rearFireRoot.localScale = new Vector3(sizeScale, sizeScale, sizeScale);
             if (_rearFireLight != null)
             {
                 float n = Mathf.PerlinNoise(Time.time * 9f, 3.7f);
-                _rearFireLight.range = (9f + 5f * missing) * Mathf.Max(0.1f, fade);
-                _rearFireLight.intensity = (1.8f + n * 1.4f) * (0.85f + 0.55f * missing) * fade;
+                _rearFireLight.range = (9f + 5f * missing2) * Mathf.Max(0.1f, fade);
+                _rearFireLight.intensity = (1.8f + n * 1.4f) * (0.85f + 0.55f * missing2) * fade;
             }
             if (_burnSource != null)
             {
-                _burnSource.volume = Mathf.Clamp01((0.45f + 0.4f * missing) * fade);
-                _burnSource.pitch = 0.95f + 0.1f * missing;
+                _burnSource.volume = Mathf.Clamp01((0.45f + 0.4f * missing2) * fade);
+                _burnSource.pitch = 0.95f + 0.1f * missing2;
+            }
+            UpdateRearFireFade();
+        }
+
+        private void SetRearFireEmitting(bool on)
+        {
+            var systems = _rearFireSystems;
+            if (systems == null) return;
+            for (int i = 0; i < systems.Length; i++)
+            {
+                var ps = systems[i];
+                if (ps == null) continue;
+                try
+                {
+                    var em = ps.emission;
+                    em.enabled = on;
+                    if (on) ps.Play(true);
+                }
+                catch { }
+            }
+        }
+
+        private void UpdateRearFireFade()
+        {
+            var systems = _rearFireSystems;
+            if (systems == null || systems.Length == 0) return;
+            for (int s = 0; s < systems.Length; s++)
+            {
+                var ps = systems[s];
+                if (ps == null || !ps.gameObject.activeInHierarchy) continue;
+                try
+                {
+                    int cap = Mathf.Max(16, ps.main.maxParticles + 8);
+                    if (_fireFadeBuf == null || _fireFadeBuf.Length < cap)
+                        _fireFadeBuf = new Il2CppStructArray<ParticleSystem.Particle>(Mathf.Max(cap, 160));
+                    int n = ps.GetParticles(_fireFadeBuf, _fireFadeBuf.Length);
+                    if (n <= 0) continue;
+                    float baseA = _rearFireBaseAlpha != null && s < _rearFireBaseAlpha.Length ? _rearFireBaseAlpha[s] : 0.8f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var p = _fireFadeBuf[i];
+                        float life = Mathf.Max(0.001f, p.startLifetime);
+                        float t = 1f - Mathf.Clamp01(p.remainingLifetime / life); // 0 = just born, 1 = about to die
+                        float fadeIn = Mathf.Clamp01(t / 0.12f);
+                        float fadeOut = Mathf.Clamp01((1f - t) / 0.6f);
+                        float a = Mathf.Clamp01(fadeIn * fadeOut);
+                        a = a * a * (3f - 2f * a); // smoothstep for a soft fade
+                        var c = p.startColor;
+                        c.a = (byte)Mathf.Clamp(Mathf.RoundToInt(255f * baseA * a), 0, 255);
+                        p.startColor = c;
+                        _fireFadeBuf[i] = p;
+                    }
+                    ps.SetParticles(_fireFadeBuf, n);
+                }
+                catch { }
             }
         }
 
@@ -2381,15 +2868,24 @@ namespace BtrDrivable
         {
             var rootGo = new GameObject("BtrDrivable_RearFire");
             rootGo.transform.SetParent(transform, false);
-            rootGo.transform.localPosition = new Vector3(0f, 2.0f, -2.2f);
+            // Root sits inside the hull at the rear; the flames lick out over the rear deck.
+            rootGo.transform.localPosition = new Vector3(0f, 1.9f, -2.3f);
             rootGo.transform.localRotation = Quaternion.identity;
 
-            Texture2D fireTex = LoadEmbeddedTexture("fireball.png");
-            Texture2D smokeTex = LoadEmbeddedTexture("fire_smoke.png");
-            CreateFlameEmitter(rootGo.transform, new Vector3(-0.68f, 0f, 0f), 16f, 1.15f, 1.95f, fireTex);
-            CreateFlameEmitter(rootGo.transform, new Vector3(0.68f, -0.05f, -0.2f), 13f, 0.95f, 1.65f, fireTex);
-            CreateFlameEmitter(rootGo.transform, new Vector3(0f, 0.05f, -0.35f), 10f, 0.85f, 1.5f, fireTex);
-            CreateSmokeEmitter(rootGo.transform, new Vector3(0f, 0.3f, -0.1f), 7f, smokeTex);
+            Texture2D fireTex = _fireballTexCache != null ? _fireballTexCache : LoadEmbeddedTexture("fireball.png");
+            Texture2D smokeTex = _fireSmokeTexCache != null ? _fireSmokeTexCache : LoadEmbeddedTexture("fire_smoke.png");
+            // Fewer, bigger emitters kept tight at the rear deck.
+            CreateFlameEmitter(rootGo.transform, new Vector3(-0.36f, 0f, 0.3f), 8f, 2.4f, 3.8f, fireTex);
+            CreateFlameEmitter(rootGo.transform, new Vector3(0.36f, -0.02f, -0.25f), 8f, 2.0f, 3.2f, fireTex);
+            CreateSmokeEmitter(rootGo.transform, new Vector3(0f, 0.15f, 0f), 4f, smokeTex);
+            _rearFireSystems = rootGo.GetComponentsInChildren<ParticleSystem>(true);
+            _rearFireBaseAlpha = new float[_rearFireSystems != null ? _rearFireSystems.Length : 0];
+            for (int si = 0; si < _rearFireBaseAlpha.Length; si++)
+            {
+                var sps = _rearFireSystems[si];
+                string snm = sps != null ? (sps.name ?? string.Empty) : string.Empty;
+                _rearFireBaseAlpha[si] = snm.StartsWith("Smoke", StringComparison.OrdinalIgnoreCase) ? 0.42f : 0.82f;
+            }
 
             var lightGo = new GameObject("RearFireLight");
             lightGo.transform.SetParent(rootGo.transform, false);
@@ -2406,7 +2902,7 @@ namespace BtrDrivable
             sndGo.transform.SetParent(rootGo.transform, false);
             sndGo.transform.localPosition = new Vector3(0f, 0.2f, 0f);
             _burnSource = sndGo.AddComponent<AudioSource>();
-            _burnSource.clip = LoadOriginalClip("burning_loop.wav");
+            _burnSource.clip = _burningLoopClipCache != null ? _burningLoopClipCache : LoadOriginalClip("burning_loop.wav");
             _burnSource.loop = true;
             _burnSource.playOnAwake = false;
             _burnSource.spatialBlend = 1f;
@@ -2448,7 +2944,7 @@ namespace BtrDrivable
                     {
                         st.CopyTo(ms);
                         var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
-                        if (!tex.LoadImage(ms.ToArray(), false))
+                        if (!tex.LoadImage(new Il2CppStructArray<byte>(ms.ToArray())))
                         {
                             UnityEngine.Object.Destroy(tex);
                             return null;
@@ -2476,15 +2972,35 @@ namespace BtrDrivable
             return null;
         }
 
+        private static Texture2D ExtractSheetFrame(Texture2D sheet, int cols, int rows, int col, int row)
+        {
+            try
+            {
+                if (sheet == null || cols <= 0 || rows <= 0) return sheet;
+                int w = sheet.width / cols;
+                int h = sheet.height / rows;
+                if (w <= 0 || h <= 0) return sheet;
+                var px = sheet.GetPixels(col * w, row * h, w, h, 0);
+                var frame = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+                frame.SetPixels(0, 0, w, h, px);
+                frame.Apply(false, false);
+                frame.wrapMode = TextureWrapMode.Clamp;
+                frame.filterMode = FilterMode.Bilinear;
+                return frame;
+            }
+            catch { return sheet; }
+        }
+
         private static void CreateFlameEmitter(Transform parent, Vector3 localPos, float rate, float sizeMin, float sizeMax, Texture2D tex)
         {
             if (tex == null) return;
             Shader shader = FindParticleShader(true);
             if (shader == null) return;
+            Texture2D frameTex = ExtractSheetFrame(tex, 8, 6, 3, 2);
             var go = new GameObject("FlameEmitter");
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
-            go.transform.localRotation = Quaternion.identity;
+            go.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
             var ps = go.AddComponent<ParticleSystem>();
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -2492,71 +3008,31 @@ namespace BtrDrivable
             main.loop = true;
             main.playOnAwake = true;
             main.duration = 5f;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(0.55f, 1.0f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(0.6f, 1.35f);
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.9f, 1.5f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.15f, 0.45f);
             main.startSize = new ParticleSystem.MinMaxCurve(sizeMin, sizeMax);
             main.startRotation = new ParticleSystem.MinMaxCurve(0f);
-            main.startColor = Color.white;
-            main.gravityModifier = -0.04f;
+            main.startColor = new Color(1f, 0.72f, 0.36f, 0.82f);
+            main.gravityModifier = -0.015f;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.maxParticles = 120;
+            main.maxParticles = 70;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
 
             var emission = ps.emission;
             emission.enabled = true;
             emission.rateOverTime = rate;
 
-            var shape = ps.shape;
-            shape.enabled = true;
-            shape.shapeType = ParticleSystemShapeType.Cone;
-            shape.angle = 16f;
-            shape.radius = 0.34f;
-            shape.rotation = new Vector3(-90f, 0f, 0f);
-
-            var col = ps.colorOverLifetime;
-            col.enabled = true;
-            var grad = new Gradient();
-            grad.SetKeys(
-                new[]
-                {
-                    new GradientColorKey(Color.white, 0f),
-                    new GradientColorKey(new Color(1f, 0.82f, 0.45f), 0.25f),
-                    new GradientColorKey(new Color(1f, 0.42f, 0.08f), 0.65f),
-                    new GradientColorKey(new Color(0.55f, 0.1f, 0.02f), 1f)
-                },
-                new[]
-                {
-                    new GradientAlphaKey(0f, 0f),
-                    new GradientAlphaKey(0.95f, 0.08f),
-                    new GradientAlphaKey(0.8f, 0.6f),
-                    new GradientAlphaKey(0f, 1f)
-                });
-            col.color = new ParticleSystem.MinMaxGradient(grad);
-
-            var sol = ps.sizeOverLifetime;
-            sol.enabled = true;
-            sol.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
-                new Keyframe(0f, 0.55f), new Keyframe(0.35f, 1f), new Keyframe(1f, 0.25f)));
-
-            var tsa = ps.textureSheetAnimation;
-            tsa.enabled = true;
-            // fireball.png is an 8x6 sheet (cells 0 and 47 are blank), not 8x8.
-            // Hold one valid bright frame per particle to avoid sampling neighbouring cells or blank tiles.
-            tsa.mode = ParticleSystemAnimationMode.Grid;
-            tsa.numTilesX = 8;
-            tsa.numTilesY = 6;
-            tsa.animation = ParticleSystemAnimationType.WholeSheet;
-            tsa.frameOverTime = new ParticleSystem.MinMaxCurve(0f);
-            tsa.startFrame = new ParticleSystem.MinMaxCurve(2f / 48f, 28f / 48f);
-
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.renderMode = ParticleSystemRenderMode.Billboard;
-            var mat = new Material(shader);
-            mat.mainTexture = tex;
-            r.material = mat;
-            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            r.receiveShadows = false;
-            r.sortingFudge = 2f;
+            if (r != null)
+            {
+                r.renderMode = ParticleSystemRenderMode.Billboard;
+                var mat = new Material(shader);
+                mat.mainTexture = frameTex;
+                r.material = mat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                r.sortingFudge = 2f;
+            }
             ps.Play(true);
         }
 
@@ -2568,7 +3044,7 @@ namespace BtrDrivable
             var go = new GameObject("SmokeEmitter");
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
-            go.transform.localRotation = Quaternion.identity;
+            go.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
             var ps = go.AddComponent<ParticleSystem>();
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -2576,56 +3052,55 @@ namespace BtrDrivable
             main.loop = true;
             main.playOnAwake = true;
             main.duration = 5f;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(1.8f, 3.0f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(1.0f, 1.8f);
-            main.startSize = new ParticleSystem.MinMaxCurve(1.0f, 1.9f);
+            main.startLifetime = new ParticleSystem.MinMaxCurve(1.6f, 2.6f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.25f, 0.6f);
+            main.startSize = new ParticleSystem.MinMaxCurve(2.0f, 3.2f);
             main.startRotation = new ParticleSystem.MinMaxCurve(0f);
-            main.startColor = new Color(0.16f, 0.15f, 0.14f, 0.55f);
-            main.gravityModifier = -0.06f;
+            main.startColor = new Color(0.16f, 0.15f, 0.14f, 0.42f);
+            main.gravityModifier = -0.02f;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.maxParticles = 40;
+            main.maxParticles = 22;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
 
             var emission = ps.emission;
             emission.enabled = true;
             emission.rateOverTime = rate;
 
-            var shape = ps.shape;
-            shape.enabled = true;
-            shape.shapeType = ParticleSystemShapeType.Cone;
-            shape.angle = 10f;
-            shape.radius = 0.25f;
-            shape.rotation = new Vector3(-90f, 0f, 0f);
-
-            var col = ps.colorOverLifetime;
-            col.enabled = true;
-            var grad = new Gradient();
-            grad.SetKeys(
-                new[] { new GradientColorKey(new Color(0.15f, 0.14f, 0.13f), 0f), new GradientColorKey(new Color(0.08f, 0.08f, 0.08f), 1f) },
-                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.5f, 0.15f), new GradientAlphaKey(0.3f, 0.7f), new GradientAlphaKey(0f, 1f) });
-            col.color = new ParticleSystem.MinMaxGradient(grad);
-
-            var sol = ps.sizeOverLifetime;
-            sol.enabled = true;
-            sol.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
-                new Keyframe(0f, 0.55f), new Keyframe(0.5f, 1.4f), new Keyframe(1f, 2.0f)));
-
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.renderMode = ParticleSystemRenderMode.Billboard;
-            var mat = new Material(shader);
-            mat.mainTexture = tex;
-            r.material = mat;
-            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            r.receiveShadows = false;
-            r.sortingFudge = 1f;
+            if (r != null)
+            {
+                r.renderMode = ParticleSystemRenderMode.Billboard;
+                var mat = new Material(shader);
+                mat.mainTexture = tex;
+                r.material = mat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                r.sortingFudge = 1f;
+            }
             ps.Play(true);
         }
 
         private void CycleVisionMode()
         {
-            int next = (_visionMode + 1) % 3;
+            bool hasNv = BtrUpgrades.NightVisionUnlocked;
+            bool hasThermal = BtrUpgrades.ThermalUnlocked;
+            if (!hasNv && !hasThermal)
+            {
+                Log("vision denied: night vision / thermal upgrades not installed");
+                return;
+            }
+            int next = _visionMode;
+            for (int i = 0; i < 3; i++)
+            {
+                next = (next + 1) % 3;
+                if (next == 1 && !hasNv) continue;
+                if (next == 2 && !hasThermal) continue;
+                break;
+            }
             SetVisionMode(next);
         }
+
+
 
         private void CaptureVisionBaseline(Player p)
         {
@@ -2636,134 +3111,24 @@ namespace BtrDrivable
             {
                 var cm = CameraManager.Instance;
                 if (cm == null) return;
-                var nv = cm.NightVision;
-                if (nv != null)
-                {
-                    _preBtrNvActive = nv.On;
-                    _nvSnapIntensity = nv.Intensity;
-                    _nvSnapMaskSize = nv.MaskSize;
-                    _nvSnapNoiseIntensity = nv.NoiseIntensity;
-                    _nvSnapNoiseScale = nv.NoiseScale;
-                    _nvSnapColor = nv.Color;
-                    _nvSnapMask = nv.Mask;
-                    _visionSnapValid = true;
-                }
-                var tv = cm.ThermalVision;
-                if (tv != null)
-                {
-                    _preBtrThermalActive = tv.On;
-                    var u = tv.ThermalVisionUtilities;
-                    if (u != null)
-                    {
-                        _tvSnapPalette = u.CurrentRampPalette;
-                        _tvSnapDepthFade = u.DepthFade;
-                        if (u.ValuesCoefs != null)
-                        {
-                            _tvSnapMainCoef = u.ValuesCoefs.MainTexColorCoef;
-                            _tvSnapMinTemp = u.ValuesCoefs.MinimumTemperatureValue;
-                            _tvSnapRampShift = u.ValuesCoefs.RampShift;
-                        }
-                        if (u.NoiseParameters != null) _tvSnapNoiseIntensity = u.NoiseParameters.NoiseIntensity;
-                        if (u.MaskDescription != null)
-                        {
-                            _tvSnapMask = u.MaskDescription.Mask;
-                            _tvSnapMaskSize = u.MaskDescription.MaskSize;
-                        }
-                    }
-                    if (tv.TextureMask != null) _tvSnapTextureMaskColor = tv.TextureMask.Color;
-                    _tvSnapNoisy = tv.IsNoisy;
-                    _tvSnapGlitch = tv.IsGlitch;
-                    _tvSnapMotion = tv.IsMotionBlurred;
-                    _tvSnapFps = tv.IsFpsStuck;
-                    _tvSnapPixel = tv.IsPixelated;
-                    _tvSnapUnsharpRadius = tv.UnsharpRadiusBlur;
-                    _tvSnapUnsharpBias = tv.UnsharpBias;
-                    _visionSnapValid = true;
-                }
+                var nv = GetNightVision(cm);
+                if (nv != null) _preBtrNvActive = nv.On;
+                var tv = GetThermalVision(cm);
+                if (tv != null) _preBtrThermalActive = tv.On;
+                _visionSnapValid = true;
             }
             catch (Exception e) { LogOnce("vision-capture", e); }
         }
-
         private void RestoreVisionBaseline(Player p)
         {
             _visionMode = 0;
             try
             {
                 var cm = CameraManager.Instance;
-                var nv = cm != null ? cm.NightVision : null;
-                var tv = cm != null ? cm.ThermalVision : null;
-
-                if (nv != null && nv.On) nv.StartSwitch(false);
-                if (tv != null && tv.On) tv.StartSwitch(false);
-
-                if (_visionSnapValid)
-                {
-                    if (nv != null)
-                    {
-                        nv.Intensity = _nvSnapIntensity;
-                        nv.MaskSize = _nvSnapMaskSize;
-                        nv.NoiseIntensity = _nvSnapNoiseIntensity;
-                        nv.NoiseScale = _nvSnapNoiseScale;
-                        nv.Color = _nvSnapColor;
-                        nv.Mask = _nvSnapMask;
-                        nv.ApplySettings();
-                    }
-                    if (tv != null)
-                    {
-                        var u = tv.ThermalVisionUtilities;
-                        if (u != null)
-                        {
-                            u.CurrentRampPalette = _tvSnapPalette;
-                            u.DepthFade = _tvSnapDepthFade;
-                            if (u.ValuesCoefs != null)
-                            {
-                                u.ValuesCoefs.MainTexColorCoef = _tvSnapMainCoef;
-                                u.ValuesCoefs.MinimumTemperatureValue = _tvSnapMinTemp;
-                                u.ValuesCoefs.RampShift = _tvSnapRampShift;
-                            }
-                            if (u.NoiseParameters != null) u.NoiseParameters.NoiseIntensity = _tvSnapNoiseIntensity;
-                            if (u.MaskDescription != null)
-                            {
-                                u.MaskDescription.Mask = _tvSnapMask;
-                                u.MaskDescription.MaskSize = _tvSnapMaskSize;
-                            }
-                        }
-                        if (tv.TextureMask != null) tv.TextureMask.Color = _tvSnapTextureMaskColor;
-                        tv.IsNoisy = _tvSnapNoisy;
-                        tv.IsGlitch = _tvSnapGlitch;
-                        tv.IsMotionBlurred = _tvSnapMotion;
-                        tv.IsFpsStuck = _tvSnapFps;
-                        tv.IsPixelated = _tvSnapPixel;
-                        tv.UnsharpRadiusBlur = _tvSnapUnsharpRadius;
-                        tv.UnsharpBias = _tvSnapUnsharpBias;
-                        tv.SetMaterialProperties();
-                    }
-                }
-
-                if ((_preBtrNvActive || _preBtrThermalActive) && p != null)
-                {
-                    bool done = false;
-                    try
-                    {
-                        var pcc = p.GetComponent<PlayerCameraController>();
-                        if (pcc != null)
-                        {
-                            var mi = typeof(PlayerCameraController).GetMethod(_preBtrNvActive ? "method_4" : "method_5",
-                                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                            if (mi != null && mi.GetParameters().Length == 0)
-                            {
-                                mi.Invoke(pcc, null);
-                                done = true;
-                            }
-                        }
-                    }
-                    catch { done = false; }
-                    if (!done)
-                    {
-                        if (_preBtrNvActive && nv != null) nv.StartSwitch(true);
-                        else if (_preBtrThermalActive && tv != null) tv.StartSwitch(true);
-                    }
-                }
+                var nv = GetNightVision(cm);
+                var tv = GetThermalVision(cm);
+                if (nv != null) SetNightImmediate(nv, _preBtrNvActive);
+                if (tv != null) SetThermalImmediate(tv, _preBtrThermalActive);
             }
             catch (Exception e) { LogOnce("vision-restore", e); }
             _visionSnapValid = false;
@@ -2811,7 +3176,10 @@ namespace BtrDrivable
 
         private void SetVisionMode(int mode)
         {
-            _visionMode = Mathf.Clamp(mode, 0, 2);
+            int clamped = Mathf.Clamp(mode, 0, 2);
+            if (clamped == 1 && !BtrUpgrades.NightVisionUnlocked) clamped = 0;
+            if (clamped == 2 && !BtrUpgrades.ThermalUnlocked) clamped = 0;
+            _visionMode = clamped;
             RefreshVisionForScope();
             Log("vision mode: " + (_visionMode == 0 ? "off" : (_visionMode == 1 ? "night vision" : "thermal")));
         }
@@ -2830,102 +3198,50 @@ namespace BtrDrivable
             try
             {
                 var cm = CameraManager.Instance;
-                if (cm != null)
-                {
-                    var nv = cm.NightVision;
-                    if (nv != null && nv.enabled)
-                    {
-                        if (wantNv)
-                        {
-                            try
-                            {
-                                nv.Intensity = 2.27f;
-                                nv.MaskSize = 0.99f;
-                                nv.NoiseIntensity = 0.02f;
-                                nv.NoiseScale = 5f;
-                                nv.Color = new Color(0.325f, 1f, 0.271f, 0.996f);
-                                nv.SetMask(NightVisionComponent.EMask.Anvis);
-                                nv.ApplySettings();
-                            }
-                            catch (Exception e) { LogOnce("nv-setup", e); }
-                            nv.StartSwitch(true);
-                        }
-                        else nv.StartSwitch(false);
-                    }
+                if (cm == null) return;
 
-                    var tv = cm.ThermalVision;
-                    if (tv != null && tv.enabled)
+                var nv = GetNightVision(cm);
+                var tv = GetThermalVision(cm);
+                if (!_visionDiagLogged)
+                {
+                    _visionDiagLogged = true;
+                    try { Log($"vision diag: effectMode={mode} nv={(nv != null)} tv={(tv != null)} fx={(cm.EffectsController != null)}"); } catch { }
+                }
+
+                if (nv != null)
+                {
+                    if (wantNv)
                     {
-                        if (wantThermal)
+                        try
                         {
-                            try
-                            {
-                                var util = tv.ThermalVisionUtilities;
-                                var t7 = GetT7ThermalTemplate();
-                                if (t7 != null)
-                                {
-                                    if (util != null)
-                                    {
-                                        SelectThermalPalette(util, t7.RampPalette);
-                                        util.DepthFade = t7.DepthFade;
-                                        if (util.ValuesCoefs != null)
-                                        {
-                                            util.ValuesCoefs.MainTexColorCoef = t7.MainTexColorCoef;
-                                            util.ValuesCoefs.MinimumTemperatureValue = t7.MinimumTemperatureValue;
-                                            util.ValuesCoefs.RampShift = t7.RampShift;
-                                        }
-                                        if (util.NoiseParameters != null) util.NoiseParameters.NoiseIntensity = t7.NoiseInstensity;
-                                        Texture fullMask = GetThermalFullMask();
-                                        if (util.MaskDescription != null)
-                                        {
-                                            util.MaskDescription.Mask = fullMask;
-                                            util.MaskDescription.MaskSize = 1f;
-                                        }
-                                    }
-                                    tv.IsNoisy = t7.IsNoisy;
-                                    tv.IsGlitch = t7.IsGlitch;
-                                    tv.IsMotionBlurred = t7.IsMotionBlurred;
-                                    tv.IsFpsStuck = t7.IsFpsStuck;
-                                    tv.IsPixelated = t7.IsPixelated;
-                                    try { if (tv.PixelationUtilities != null) tv.PixelationUtilities.BlockCount = t7.PixelationBlockCount; } catch { }
-                                }
-                                else if (util != null)
-                                {
-                                    SelectThermalPalette(util, ThermalVisionComponent.SelectablePalette.BlackHot);
-                                    util.DepthFade = 0.03f;
-                                    if (util.ValuesCoefs != null)
-                                    {
-                                        util.ValuesCoefs.MainTexColorCoef = 0.2f;
-                                        util.ValuesCoefs.MinimumTemperatureValue = 0.25f;
-                                        util.ValuesCoefs.RampShift = -0.059f;
-                                    }
-                                    if (util.NoiseParameters != null) util.NoiseParameters.NoiseIntensity = 0.07f;
-                                    Texture fullMask = GetThermalFullMask();
-                                    if (util.MaskDescription != null)
-                                    {
-                                        util.MaskDescription.Mask = fullMask;
-                                        util.MaskDescription.MaskSize = 1f;
-                                    }
-                                    tv.IsNoisy = true;
-                                    tv.IsGlitch = false;
-                                    tv.IsMotionBlurred = true;
-                                    tv.IsFpsStuck = false;
-                                    tv.IsPixelated = false;
-                                }
-                                tv.SetMaterialProperties();
-                                if (tv.TextureMask != null)
-                                {
-                                    tv.TextureMask.Color = Color.white;
-                                    tv.TextureMask.Mask = GetThermalFullMask();
-                                    tv.TextureMask.Size = 1f;
-                                    tv.TextureMask.ApplySettings();
-                                    tv.TextureMask.enabled = false;
-                                }
-                            }
-                            catch (Exception e) { LogOnce("thermal-setup", e); }
-                            tv.StartSwitch(true);
+                            var tpl = GetNightVisionTemplate();
+                            if (tpl != null) nv.ApplyTemplate(tpl);
                         }
-                        else tv.StartSwitch(false);
+                        catch (Exception e) { LogOnce("nv-template", e); }
+                        try { SetNightImmediate(nv, true); } catch (Exception e) { LogOnce("nv-switch", e); }
+                    }
+                    else
+                    {
+                        try { SetNightImmediate(nv, false); } catch { }
+                    }
+                }
+
+                if (tv != null)
+                {
+                    if (wantThermal)
+                    {
+                        try
+                        {
+                            var t7 = GetT7ThermalTemplate();
+                            if (t7 != null) tv.ApplyTemplate(t7);
+                        }
+                        catch (Exception e) { LogOnce("thermal-template", e); }
+                        try { SetThermalImmediate(tv, true); } catch (Exception e) { LogOnce("thermal-switch", e); }
+                        ForceThermalFullMask(tv);
+                    }
+                    else
+                    {
+                        try { SetThermalImmediate(tv, false); } catch { }
                     }
                 }
             }
@@ -2978,8 +3294,8 @@ namespace BtrDrivable
             return true;
         }
 
-        private float TurretMaxElevation => Mathf.Clamp(_cfg != null ? _cfg.TurretElevation.Value : DefaultTurretElevation, 0f, 80f);
-        private float TurretMaxDepression => Mathf.Clamp(_cfg != null ? _cfg.TurretDepression.Value : DefaultTurretDepression, 0f, 30f);
+        private float TurretMaxElevation => Mathf.Clamp((_cfg != null ? _cfg.TurretElevation.Value : DefaultTurretElevation) + BtrUpgrades.ElevationAdd, 0f, 80f);
+        private float TurretMaxDepression => Mathf.Clamp((_cfg != null ? _cfg.TurretDepression.Value : DefaultTurretDepression) + BtrUpgrades.DepressionAdd, 0f, 30f);
 
         private void UpdateScopeTransition(float dt)
         {
@@ -3119,7 +3435,7 @@ namespace BtrDrivable
             if (_view == null || _view.turret == null) return;
             float targetYaw = Mathf.DeltaAngle(FlatVehicleYaw(), _camYaw);
             float targetPitch = Mathf.Clamp(_camPitch, -TurretMaxElevation, TurretMaxDepression);
-            _turretYaw = Mathf.MoveTowardsAngle(_turretYaw, targetYaw, Mathf.Max(1f, _cfg.TurretYawSpeed.Value) * dt);
+            _turretYaw = Mathf.MoveTowardsAngle(_turretYaw, targetYaw, Mathf.Max(1f, _cfg.TurretYawSpeed.Value) * BtrUpgrades.TurretYawMul * dt);
             _turretPitch = Mathf.MoveTowards(_turretPitch, targetPitch, Mathf.Max(1f, _cfg.TurretPitchSpeed.Value) * dt);
             _view.turret.SetTurretRotation(_turretYaw);
             _view.turret.SetGunsBlockRotation(_turretPitch);
@@ -3362,14 +3678,14 @@ namespace BtrDrivable
                 if (calc == null) { LogOnce("no-ballistics", new Exception("ballistics calculator unavailable")); return false; }
                 Ammo ammo = ags ? _ammoAgs : _ammoMg;
                 if (ammo == null) return false;
-                string profileId = _player.ProfileId;
+                string profileId = _player.ProfileId; int playerRaidId = _player.RaidId;
                 Shot shot = null;
                 bool agsFlat = false;
                 if (ags && calc is BallisticsCalculator bc)
                 {
                     try
                     {
-                        shot = bc.CreateShot(ammo, origin, dir, _agsShotIndex++, profileId, _itemAgsWeapon, 1f, 0);
+                        shot = bc.CreateShot(ammo, origin, dir, _agsShotIndex++, Vector3.zero, playerRaidId, _itemAgsWeapon, 1f, 0);
                         if (shot != null && shot.TrajectoryInfo != null)
                         {
                             // Per-shot zero gravity: remove grenade drop only for this 2A72 round, without touching the original ammo/weapon templates.
@@ -3381,7 +3697,7 @@ namespace BtrDrivable
                     catch (Exception e) { LogOnce("ags-flat-shot", e); shot = null; }
                 }
                 if (shot == null)
-                    shot = calc.Shoot(ammo, origin, dir, profileId, ags ? _itemAgsWeapon : _itemMgWeapon, 1f, 0);
+                    shot = calc.Shoot(ammo, origin, dir, 0, playerRaidId, ags ? _itemAgsWeapon : _itemMgWeapon, 1f, 0);
                 if (ags && !agsFlat && shot != null && shot.TrajectoryInfo != null)
                     shot.TrajectoryInfo.gravity = Vector3.zero;
                 PlayGunFx(ags, origin, dir);
@@ -3723,6 +4039,38 @@ namespace BtrDrivable
             if (!on) _muzzleTimer = 0f;
         }
 
+        private static T LoadBundleAsset<T>(AssetBundle bundle, string assetName) where T : UnityEngine.Object
+        {
+            if (bundle == null) return null;
+            try
+            {
+                var obj = bundle.LoadAsset(assetName);
+                return obj != null ? obj.TryCast<T>() : null;
+            }
+            catch { return null; }
+        }
+
+        private static List<T> LoadBundleAssets<T>(AssetBundle bundle) where T : UnityEngine.Object
+        {
+            var list = new List<T>();
+            if (bundle == null) return list;
+            try
+            {
+                var arr = bundle.LoadAllAssets();
+                if (arr != null)
+                {
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        var o = arr[i];
+                        if (o == null) continue;
+                        var t = o.TryCast<T>();
+                        if (t != null) list.Add(t);
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
         private static AssetBundle FindLoadedBundleWithMaterial(string assetName)
         {
             try
@@ -3737,7 +4085,7 @@ namespace BtrDrivable
                     if (n.IndexOf("base", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     try
                     {
-                        if (b.LoadAsset<Material>(assetName) != null) return b;
+                        if (LoadBundleAsset<Material>(b, assetName) != null) return b;
                     }
                     catch { }
                 }
@@ -3759,7 +4107,7 @@ namespace BtrDrivable
                     if (n.IndexOf("muzzlejet", StringComparison.OrdinalIgnoreCase) < 0 && n.IndexOf("default_assets", StringComparison.OrdinalIgnoreCase) < 0) continue;
                     try
                     {
-                        if (b.LoadAsset<GameObject>(prefabName) != null) return b;
+                        if (LoadBundleAsset<GameObject>(b, prefabName) != null) return b;
                     }
                     catch { }
                 }
@@ -3831,12 +4179,12 @@ namespace BtrDrivable
                         _gameMfMatBundle = LoadBundleFromDisk(matKey);
                     if (_gameMfMatBundle != null)
                     {
-                        try { baseMat = _gameMfMatBundle.LoadAsset<Material>(matName); } catch { }
+                        baseMat = LoadBundleAsset<Material>(_gameMfMatBundle, matName);
                         if (baseMat == null)
                         {
                             try
                             {
-                                foreach (var m in _gameMfMatBundle.LoadAllAssets<Material>())
+                                foreach (var m in LoadBundleAssets<Material>(_gameMfMatBundle))
                                 {
                                     if (m != null && m.name.IndexOf("MuzzleFlash", StringComparison.OrdinalIgnoreCase) >= 0) { baseMat = m; break; }
                                 }
@@ -3858,12 +4206,12 @@ namespace BtrDrivable
                         _gameMfTemplateBundle = LoadBundleFromDisk(tplKey);
                     if (_gameMfTemplateBundle != null)
                     {
-                        try { prefab = _gameMfTemplateBundle.LoadAsset<GameObject>(tplName); } catch { }
+                        prefab = LoadBundleAsset<GameObject>(_gameMfTemplateBundle, tplName);
                         if (prefab == null)
                         {
                             try
                             {
-                                foreach (var g in _gameMfTemplateBundle.LoadAllAssets<GameObject>())
+                                foreach (var g in LoadBundleAssets<GameObject>(_gameMfTemplateBundle))
                                 {
                                     if (g != null && g.name.IndexOf(tplName, StringComparison.OrdinalIgnoreCase) >= 0) { prefab = g; break; }
                                 }
@@ -3965,7 +4313,7 @@ namespace BtrDrivable
                     }
                     if (data == null || data.Length == 0) return false;
                     var tex = new Texture2D(4, 4, TextureFormat.RGBA32, false, false);
-                    if (!tex.LoadImage(data, false)) { Destroy(tex); return false; }
+                    if (!tex.LoadImage(new Il2CppStructArray<byte>(data))) { Destroy(tex); return false; }
                     tex.wrapMode = TextureWrapMode.Clamp;
                     tex.filterMode = FilterMode.Bilinear;
                     _fallbackFlashTex = tex;
@@ -3981,24 +4329,42 @@ namespace BtrDrivable
                     }
                     if (_fallbackFlashShader == null) return false;
                 }
-                if (_fallbackFlashMesh == null) _fallbackFlashMesh = BuildFallbackFlashMesh();
-                return _fallbackFlashMesh != null;
+                if (_fallbackFlashMeshes == null || _fallbackFlashMeshes.Length == 0)
+                {
+                    _fallbackFlashMeshes = new Mesh[4];
+                    for (int vi = 0; vi < 4; vi++) _fallbackFlashMeshes[vi] = BuildFallbackFlashMesh(vi);
+                    _fallbackFlashMesh = _fallbackFlashMeshes[0];
+                }
+                return _fallbackFlashMeshes != null && _fallbackFlashMeshes[0] != null;
             }
             catch { return false; }
         }
 
-        private static Mesh BuildFallbackFlashMesh()
+        private static Mesh BuildFallbackFlashMesh(int variant)
         {
             try
             {
-                Vector2[] cells = { new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 0f) };
-                float[] angles = { 10f, 70f, -40f };
+                Vector2[] allCells =
+                {
+                    new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                    new Vector2(0f, 0f), new Vector2(0.5f, 0f)
+                };
+                int[][] combos =
+                {
+                    new[] { 0, 1, 2 },
+                    new[] { 1, 3, 0 },
+                    new[] { 2, 0, 3 },
+                    new[] { 3, 2, 1 }
+                };
+                int[] combo = combos[((variant % 4) + 4) % 4];
+                Vector2[] cells = { allCells[combo[0]], allCells[combo[1]], allCells[combo[2]] };
+                float[] angles = { 10f + variant * 17f, 70f - variant * 11f, -40f + variant * 23f };
                 float[] sizes = { 0.75f, 0.60f, 0.52f };
                 float[] depth = { 0f, -0.01f, 0.01f };
-                var verts = new List<Vector3>();
-                var uvs = new List<Vector2>();
-                var cols = new List<Color>();
-                var tris = new List<int>();
+                var verts = new Il2CppSystem.Collections.Generic.List<Vector3>();
+                var uvs = new Il2CppSystem.Collections.Generic.List<Vector2>();
+                var cols = new Il2CppSystem.Collections.Generic.List<Color>();
+                var tris = new Il2CppSystem.Collections.Generic.List<int>();
                 for (int q = 0; q < cells.Length; q++)
                 {
                     float a = angles[q] * Mathf.Deg2Rad;
@@ -4025,7 +4391,7 @@ namespace BtrDrivable
                 mesh.SetColors(cols);
                 mesh.SetTriangles(tris, 0);
                 mesh.RecalculateBounds();
-                mesh.name = "BtrFallbackMuzzleFlashMesh";
+                mesh.name = "BtrFallbackMuzzleFlashMesh_" + variant;
                 return mesh;
             }
             catch { return null; }
@@ -4038,6 +4404,64 @@ namespace BtrDrivable
             try { if (mat.HasProperty("_TintColor")) mat.SetColor("_TintColor", color); } catch { }
         }
 
+        private static bool EnsureFallbackCannonAssets()
+        {
+            try
+            {
+                if (!EnsureFallbackFlashAssets()) return false;
+                if (_fallbackCannonTex == null)
+                {
+                    var sheet = LoadEmbeddedTexture("fireball.png");
+                    if (sheet == null) return false;
+                    _fallbackCannonTex = ExtractSheetFrame(sheet, 8, 6, 3, 2);
+                }
+                if (_fallbackCannonMesh == null) _fallbackCannonMesh = BuildFullUvFlashMesh();
+                return _fallbackCannonTex != null && _fallbackCannonMesh != null;
+            }
+            catch { return false; }
+        }
+
+        private static Mesh BuildFullUvFlashMesh()
+        {
+            try
+            {
+                float[] angles = { 15f, 75f };
+                float[] sizes = { 0.88f, 0.68f };
+                float[] depth = { 0f, 0.012f };
+                var verts = new Il2CppSystem.Collections.Generic.List<Vector3>();
+                var uvs = new Il2CppSystem.Collections.Generic.List<Vector2>();
+                var cols = new Il2CppSystem.Collections.Generic.List<Color>();
+                var tris = new Il2CppSystem.Collections.Generic.List<int>();
+                for (int q = 0; q < angles.Length; q++)
+                {
+                    float a = angles[q] * Mathf.Deg2Rad;
+                    float cs = Mathf.Cos(a), sn = Mathf.Sin(a);
+                    float h = sizes[q] * 0.5f;
+                    Vector2[] corner = { new Vector2(-h, -h), new Vector2(-h, h), new Vector2(h, h), new Vector2(h, -h) };
+                    Vector2[] uv = { new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f) };
+                    int baseIdx = verts.Count;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float rx = corner[i].x * cs - corner[i].y * sn;
+                        float ry = corner[i].x * sn + corner[i].y * cs;
+                        verts.Add(new Vector3(rx, ry, depth[q]));
+                        uvs.Add(uv[i]);
+                        cols.Add(Color.white);
+                    }
+                    tris.Add(baseIdx); tris.Add(baseIdx + 1); tris.Add(baseIdx + 2);
+                    tris.Add(baseIdx + 2); tris.Add(baseIdx + 3); tris.Add(baseIdx);
+                }
+                var mesh = new Mesh();
+                mesh.SetVertices(verts);
+                mesh.SetUVs(0, uvs);
+                mesh.SetColors(cols);
+                mesh.SetTriangles(tris, 0);
+                mesh.RecalculateBounds();
+                mesh.name = "BtrFallbackCannonFlashMesh";
+                return mesh;
+            }
+            catch { return null; }
+        }
         private GameMuzzleFlash CreateFallbackFlash(string objName, float scale)
         {
             if (!EnsureFallbackFlashAssets()) return null;
@@ -4053,9 +4477,10 @@ namespace BtrDrivable
                 mat.SetTexture("_MainTex", _fallbackFlashTex);
                 SetFallbackFlashColor(mat, new Color(1f, 0.72f, 0.32f, 1f));
 
-                var meshGo = new GameObject("Mesh", typeof(MeshFilter), typeof(MeshRenderer));
+                var meshGo = new GameObject("Mesh"); meshGo.AddComponent<MeshFilter>(); meshGo.AddComponent<MeshRenderer>();
                 meshGo.transform.SetParent(rootGo.transform, false);
-                meshGo.GetComponent<MeshFilter>().sharedMesh = _fallbackFlashMesh;
+                var mf = meshGo.GetComponent<MeshFilter>();
+                mf.sharedMesh = _fallbackFlashMeshes != null && _fallbackFlashMeshes.Length > 0 ? _fallbackFlashMeshes[0] : _fallbackFlashMesh;
                 var r = meshGo.GetComponent<Renderer>();
                 r.material = mat;
                 r.enabled = false;
@@ -4063,8 +4488,8 @@ namespace BtrDrivable
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 Material inst = r.material;
                 if (BtrDrivablePlugin.Log != null)
-                    BtrDrivablePlugin.Log.LogInfo($"[Btr] muzzle flash using game texture fallback: {objName} shader={_fallbackFlashShader.name} scale={scale}");
-                return new GameMuzzleFlash { root = rootGo.transform, renderer = r, mat = inst, active = false, fallback = true, scale = scale };
+                    BtrDrivablePlugin.Log.LogInfo($"[Btr] muzzle flash texture fallback: {objName} tex=muzzleflash_atlas variants={( _fallbackFlashMeshes != null ? _fallbackFlashMeshes.Length : 0 )} shader={_fallbackFlashShader.name} scale={scale}");
+                return new GameMuzzleFlash { root = rootGo.transform, renderer = r, mat = inst, active = false, fallback = true, cannonFallback = false, meshFilter = mf, scale = scale };
             }
             catch (Exception e)
             {
@@ -4125,8 +4550,14 @@ namespace BtrDrivable
                     Camera cam = null;
                     try { cam = CameraManager.Instance != null ? CameraManager.Instance.Camera : null; } catch { }
                     if (cam == null) cam = Camera.main;
-                    flash.root.rotation = cam != null ? cam.transform.rotation : Quaternion.LookRotation(d);
+                    Quaternion baseRot = cam != null ? cam.transform.rotation : Quaternion.LookRotation(d);
+                    flash.root.rotation = baseRot * Quaternion.Euler(0f, 0f, UnityEngine.Random.Range(0f, 360f));
                     flash.root.localScale = Vector3.one * (0.55f * flash.scale);
+                    if (flash.meshFilter != null && _fallbackFlashMeshes != null && _fallbackFlashMeshes.Length > 0)
+                    {
+                        int vi = UnityEngine.Random.Range(0, _fallbackFlashMeshes.Length);
+                        if (_fallbackFlashMeshes[vi] != null) flash.meshFilter.sharedMesh = _fallbackFlashMeshes[vi];
+                    }
                     SetFallbackFlashColor(flash.mat, new Color(1f, 0.72f, 0.32f, 1f));
                     flash.shotStart = Time.time;
                     flash.shotLength = 0.075f;
@@ -4356,20 +4787,13 @@ namespace BtrDrivable
             if (_sound == null) return;
             try
             {
-                var mi = typeof(BtrSoundController).GetMethod("method_6",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                if (mi != null)
+                var act = _sound._unsubscribeOnDestroy;
+                if (act != null)
                 {
-                    mi.Invoke(_sound, null);
-                    if (_cfg.VerboseLog.Value) Log("unsubscribed global BTR sound events (method_6)");
-                    return;
+                    act.Invoke();
+                    _sound._unsubscribeOnDestroy = null;
                 }
-                var fld = typeof(BtrSoundController).GetField("_unsubscribeOnDestroy",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                var act = fld != null ? fld.GetValue(_sound) as Action : null;
-                act?.Invoke();
-                fld?.SetValue(_sound, null);
-                if (_cfg.VerboseLog.Value) Log("unsubscribed global BTR sound events (fallback)");
+                if (_cfg.VerboseLog.Value) Log("unsubscribed global BTR sound events");
             }
             catch (Exception e) { LogOnce("unsub-btr-events", e); }
         }
@@ -4996,7 +5420,7 @@ namespace BtrDrivable
                     try
                     {
                         var gw = Singleton<GameWorld>.Instance;
-                        _runOverBridge = gw != null ? gw.GetAlivePlayerBridgeByProfileID(_player.ProfileId) : null;
+                        _runOverBridge = gw != null ? gw.GetAlivePlayerBridgeByRaidID(_player.RaidId) : null;
                     }
                     catch { _runOverBridge = null; }
                 }
@@ -5341,6 +5765,15 @@ namespace BtrDrivable
             if (hc == null) return false;
             try
             {
+                if (hc is ActiveHealthController ahc)
+                {
+                    ahc.SetDamageCoeff(value);
+                    return true;
+                }
+            }
+            catch { }
+            try
+            {
                 for (var t = hc.GetType(); t != null; t = t.BaseType)
                 {
                     var p = t.GetProperty("DamageCoeff", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
@@ -5461,6 +5894,14 @@ namespace BtrDrivable
             if (cam == null || _cfg == null) return;
             if (dt <= 0f) dt = Time.deltaTime;
             if (dt <= 0f) dt = 0.016f;
+            int chaseFrame = Time.frameCount;
+            if (chaseFrame == _lastChaseFrame) dt = 0.0001f;
+            else _lastChaseFrame = chaseFrame;
+            if (!_cameraHookDiagLogged)
+            {
+                _cameraHookDiagLogged = true;
+                Log($"camera hook active: cam={(cam != null ? cam.name : "null")} dist={_cfg.CameraDistance.Value} height={_cfg.CameraHeight.Value} fov={_cfg.CameraFov.Value} scope={_scopeViewActive}");
+            }
 
             if (_scopeViewActive && _agsMuzzleT != null)
             {
@@ -5645,21 +6086,97 @@ namespace BtrDrivable
             catch (Exception e) { LogOnce("exit-look", e); }
         }
 
+        private static void TryApplyChaseCamera(Camera cam, string source)
+        {
+            try
+            {
+                if (cam == null) return;
+                var mgr = BtrDrivableManager.Active;
+                var vehicle = mgr != null ? mgr.Vehicle : null;
+                if (vehicle == null || !vehicle.IsOccupied) return;
+                Camera main = null;
+                try
+                {
+                    var cm = CameraManager.Instance;
+                    main = cm != null ? cm.Camera : null;
+                }
+                catch { }
+                if (main != null && cam != main)
+                {
+                    string nm = cam.name ?? string.Empty;
+                    if (nm.IndexOf("FPS Camera", StringComparison.OrdinalIgnoreCase) < 0) return;
+                }
+                vehicle.UpdateChaseCamera(cam.transform, Time.deltaTime);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-" + source, e); }
+        }
+
+        internal static void ApplyChaseCameraLateUpdate(PlayerCameraController pcc)
+        {
+            try
+            {
+                if (pcc == null) return;
+                var cam = pcc.Camera;
+                if (cam == null) return;
+                if (!_lateHookDiagLogged)
+                {
+                    var mgr = BtrDrivableManager.Active;
+                    if (mgr != null && mgr.Vehicle != null && mgr.Vehicle.IsOccupied)
+                    {
+                        _lateHookDiagLogged = true;
+                        Log($"camera late hook active: cam={cam.name}");
+                    }
+                }
+                TryApplyChaseCamera(cam, "late");
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-late", e); }
+        }
+
+        internal static void ApplyChaseCameraHook(string source)
+        {
+            try
+            {
+                var cm = CameraManager.Instance;
+                var cam = cm != null ? cm.Camera : null;
+                if (cam == null) return;
+                if (source == "renderstack" && !_renderStackHookDiagLogged)
+                {
+                    var mgr = BtrDrivableManager.Active;
+                    if (mgr != null && mgr.Vehicle != null && mgr.Vehicle.IsOccupied)
+                    {
+                        _renderStackHookDiagLogged = true;
+                        Log($"camera render-stack hook active: cam={cam.name}");
+                    }
+                }
+                TryApplyChaseCamera(cam, source);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-" + source, e); }
+        }
+        internal static void EnsureChaseCameraHook()
+        {
+            try
+            {
+                if (_preCullHookReady) return;
+                _preCullCallback = (Camera.CameraCallback)(System.Action<Camera>)OnCameraPreCull;
+                Camera.onPreCull = Camera.onPreCull + _preCullCallback;
+                _preCullHookReady = true;
+                if (BtrDrivablePlugin.Log != null) BtrDrivablePlugin.Log.LogInfo("[Btr] camera pre-cull hook installed");
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-hook", e); }
+        }
+
+        private static void OnCameraPreCull(Camera cam)
+        {
+            TryApplyChaseCamera(cam, "precull");
+        }
         private static void EnableChaseCamera(Player player)
         {
             try
             {
                 if (player == null) return;
-                var pcc = PlayerCameraController.Create(player);
-                if (pcc == null) return;
-                var fld = typeof(PlayerCameraController).GetField("_currentCameraState", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (fld == null) { BtrDrivablePlugin.LogOnce("cam-field", new MissingFieldException("_currentCameraState")); return; }
-                var cur = fld.GetValue(pcc) as CameraState;
-                if (cur is BtrChaseCameraState) return;
-                try { cur?.OnExit(); } catch { }
-                var st = new BtrChaseCameraState(pcc);
-                fld.SetValue(pcc, st);
-                st.OnEnter();
+                if (player.GetComponent<PlayerCameraController>() == null)
+                    PlayerCameraController.Create(player);
+                EnsureChaseCameraHook();
                 Log("chase camera enabled");
             }
             catch (Exception e) { BtrDrivablePlugin.LogOnce("chase-on", e); }
@@ -5671,10 +6188,7 @@ namespace BtrDrivable
             {
                 if (player == null) return;
                 var pcc = player.GetComponent<PlayerCameraController>();
-                if (pcc == null) return;
-                var fld = typeof(PlayerCameraController).GetField("_currentCameraState", BindingFlags.Instance | BindingFlags.NonPublic);
-                var cur = fld != null ? fld.GetValue(pcc) as CameraState : null;
-                if (cur is BtrChaseCameraState)
+                if (pcc != null && pcc._currentCameraState is BtrChaseCameraState)
                     pcc.InitiateOperation<FirstPersonCameraState>();
             }
             catch (Exception e) { BtrDrivablePlugin.LogOnce("chase-off", e); }

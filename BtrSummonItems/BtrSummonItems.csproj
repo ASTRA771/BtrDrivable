@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BtrSummonItems</AssemblyName>
     <RootNamespace>BtrSummonItems</RootNamespace>
-    <Version>1.1.2</Version>
+    <Version>1.2.0</Version>
     <OutputPath>bin\$(Configuration)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
@@ -15,29 +15,30 @@
 
   <ItemGroup>
     <Reference Include="SPTarkov.Common">
-      <HintPath>E:\EFT？\SPT_Runtime\SPTarkov.Common.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\SPTarkov.Common.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="SPTarkov.DI">
-      <HintPath>E:\EFT？\SPT_Runtime\SPTarkov.DI.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\SPTarkov.DI.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="SPTarkov.Server.Core">
-      <HintPath>E:\EFT？\SPT_Runtime\SPTarkov.Server.Core.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\SPTarkov.Server.Core.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="SPTarkov.Reflection">
-      <HintPath>E:\EFT？\SPT_Runtime\SPTarkov.Reflection.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\SPTarkov.Reflection.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="SemanticVersioning">
-      <HintPath>E:\EFT？\SPT_Runtime\SemanticVersioning.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\SemanticVersioning.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="WTTServerCommonLib">
-      <HintPath>E:\EFT？\SPT_Runtime\user\mods\WTT-ServerCommonLib\WTT-ServerCommonLib.dll</HintPath>
+      <HintPath>E:\EFT\SPT_Runtime\user\mods\WTT-ServerCommonLib\WTT-ServerCommonLib.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
 
 </Project>
+

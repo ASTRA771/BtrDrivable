@@ -3,6 +3,7 @@ using System.Reflection;
 using Comfort.Common;
 using EFT;
 using EFT.Ballistics;
+using EFT.CameraControl;
 using EFT.HealthSystem;
 using EFT.InventoryLogic;
 using EFT.UI;
@@ -48,8 +49,8 @@ namespace BtrDrivable
             if (player == null) return;
             try
             {
-                var d = PossibleInteractionsField != null ? PossibleInteractionsField.GetValue(player) as Action : null;
-                if (d != null) d();
+                var d = player.PossibleInteractionsChangedField;
+                if (d != null) d.Invoke();
             }
             catch (Exception e) { BtrDrivablePlugin.LogOnce("raise-interactions", e); }
         }
@@ -135,7 +136,7 @@ namespace BtrDrivable
                 {
                     Name = "Btr/Interaction/GoIn",
                     Disabled = !vehicle.IsParked || vehicle.IsDestroyed,
-                    Action = delegate { vehicle.BeginEnter(player); }
+                    Action = ((System.Action)(() => vehicle.BeginEnter(player)))
                 });
                 __result = state;
             }
@@ -230,14 +231,14 @@ namespace BtrDrivable
     internal static class BtrHullExplosionPatch
     {
         [HarmonyPostfix]
-        private static void Postfix(IExplosiveItem grenadeItem, Vector3 explosionPosition, string playerProfileIDWhoThrew)
+        private static void Postfix(IExplosiveItem grenadeItem, Vector3 explosionPosition, int playerRaidIDWhoThrew)
         {
             try
             {
                 if (grenadeItem == null) return;
                 var mgr = BtrDrivableManager.Active;
                 var vehicle = mgr != null ? mgr.Vehicle : null;
-                if (vehicle != null) vehicle.OnWorldExplosion(explosionPosition, grenadeItem, playerProfileIDWhoThrew);
+                if (vehicle != null) vehicle.OnWorldExplosion(explosionPosition, grenadeItem, playerRaidIDWhoThrew);
             }
             catch (Exception e) { BtrDrivablePlugin.LogOnce("hull-explosion", e); }
         }
@@ -299,6 +300,62 @@ namespace BtrDrivable
         }
     }
 
+    [HarmonyPatch(typeof(PlayerCameraController), nameof(PlayerCameraController.LateUpdate))]
+    internal static class BtrCameraLateUpdatePatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(PlayerCameraController __instance)
+        {
+            try { DrivableBtr.ApplyChaseCameraLateUpdate(__instance); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-late-patch", e); }
+        }
+    }
+
+    [HarmonyPatch(typeof(RenderStackLateUpdate), nameof(RenderStackLateUpdate.ManualLateUpdate))]
+    internal static class BtrRenderStackLateUpdatePatch
+    {
+        [HarmonyPrefix]
+        private static void Prefix()
+        {
+            try { DrivableBtr.ApplyChaseCameraHook("renderstack"); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-renderstack-patch", e); }
+        }
+    }
+    [HarmonyPatch(typeof(PlayerCameraController), nameof(PlayerCameraController.Update))]
+    internal static class BtrCameraUpdatePatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(PlayerCameraController __instance)
+        {
+            try { DrivableBtr.ApplyChaseCameraLateUpdate(__instance); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("camera-update-patch", e); }
+        }
+    }
+    [HarmonyPatch(typeof(InventoryScreen), "Show", new[] { typeof(InventoryScreen.InventoryScreenController) })]
+    internal static class BtrInventoryGarageTabPatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(InventoryScreen __instance, object[] __args)
+        {
+            try
+            {
+                object controller = __args != null && __args.Length > 0 ? __args[0] : null;
+                BtrGarage.EnsureInventoryTab(__instance, controller);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("garage-tab-patch", e); }
+        }
+    }
+
+    [HarmonyPatch(typeof(InventoryScreen), nameof(InventoryScreen.Close))]
+    internal static class BtrInventoryGarageClosePatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix()
+        {
+            try { BtrGarage.HideInventoryTab(); BtrGarage.CloseIfOpen(); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("garage-close-patch", e); }
+        }
+    }
     [HarmonyPatch(typeof(InventoryController), nameof(InventoryController.IsAtBindablePlace))]
     internal static class BtrCartridgeBindBlockPatch
     {

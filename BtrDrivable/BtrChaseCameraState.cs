@@ -1,13 +1,26 @@
+using System;
 using EFT;
 using EFT.CameraControl;
+using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 
 namespace BtrDrivable
 {
     public class BtrChaseCameraState : CameraState
     {
-        public BtrChaseCameraState(PlayerCameraController playerCameraController) : base(playerCameraController)
+        public BtrChaseCameraState(IntPtr pointer) : base(pointer)
         {
+        }
+
+        public static BtrChaseCameraState Create(PlayerCameraController playerCameraController)
+        {
+            if (!ClassInjector.IsTypeRegisteredInIl2Cpp<BtrChaseCameraState>())
+                ClassInjector.RegisterTypeInIl2Cpp<BtrChaseCameraState>();
+            var pointer = ClassInjector.DerivedConstructorPointer<BtrChaseCameraState>();
+            var state = new BtrChaseCameraState(pointer);
+            ClassInjector.DerivedConstructorBody(state);
+            ClassInjector.InvokeBaseConstructor<CameraState>(state, playerCameraController);
+            return state;
         }
 
         public override void ManualFixedUpdate(float deltaTime)
