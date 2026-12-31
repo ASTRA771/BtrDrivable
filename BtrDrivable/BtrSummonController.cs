@@ -22,6 +22,25 @@ namespace BtrDrivable
         public BtrSummonController(IntPtr pointer) : base(pointer) { }
         internal static BtrSummonController Instance;
         internal const string DropMarker = "btr_drivable_airdrop_drop_v1";
+        private static GameObject _prebuiltVisual;
+
+        // Pre-instantiate the hanging drop model at raid start so releasing the drop does not hitch.
+        internal static void PrebuildDropVisual()
+        {
+            try
+            {
+                if (_prebuiltVisual != null) return;
+                var cfg = BtrDrivablePlugin.Cfg;
+                string skin = cfg != null ? cfg.Skin.Value : "Cleare";
+                var prefab = BtrDrivableManager.LoadPrefab(ref skin);
+                if (prefab == null) return;
+                _prebuiltVisual = Instantiate(prefab);
+                _prebuiltVisual.name = "BtrDrivable_DropVisual_Prebuilt";
+                _prebuiltVisual.SetActive(false);
+                Log("drop visual prebuilt for airdrop");
+            }
+            catch (Exception e) { LogOnce("prebuild-visual", e); }
+        }
 
         private enum Phase { Idle, Waiting, PlaneFlying, DropFalling }
 
@@ -83,6 +102,24 @@ namespace BtrDrivable
             if (Instance != null) Instance.HandleFlare(flarePosition);
         }
 
+        // Local fallback trigger: called from the FirearmController flare-shot hooks so the summon
+        // works even if the vanilla FlareSuccess network event is not dispatched in a local raid.
+        internal static void OnLocalFlareShot(Ammo flareItem, Vector3 shotPosition)
+        {
+            try
+            {
+                if (flareItem == null) return;
+                var tmpl = flareItem.AmmoTemplate;
+                if (!IsBtrFlareAmmo(tmpl)) return;
+                Ensure();
+                if (Instance == null) return;
+                string id = tmpl._id.ToString();
+                Log($"BTR flare shot detected locally (ammo={id}, pos={shotPosition})");
+                Instance.HandleFlare(shotPosition);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("flare-shot-local", e); }
+        }
+
         internal static void OnDropContainerTaken(AirdropSynchronizableObject drop)
         {
             Ensure();
@@ -114,19 +151,58 @@ namespace BtrDrivable
                 _uiaChecked = true;
 
                 var fld = cfgType.GetField("FlareIds", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                var set = fld != null ? fld.GetValue(null) as HashSet<MongoID> : null;
-                if (set == null) return true;
+                object setObj = fld != null ? fld.GetValue(null) : null;
+                if (setObj == null)
+                {
+                    if (BtrDrivablePlugin.Log != null)
+                        BtrDrivablePlugin.Log.LogWarning("[Btr] Use Items Anywhere: Configuration.FlareIds not found; BTR signal stick binding may not be available");
+                    return true;
+                }
 
                 var cfg = BtrDrivablePlugin.Cfg;
-                int added = 0;
-                AddFlareId(set, BtrStickTemplateId, ref added);
+                var ids = new List<string> { BtrStickTemplateId };
                 if (cfg != null)
                 {
-                    AddFlareId(set, cfg.StickAmmoTemplateId.Value, ref added);
-                    AddFlareId(set, cfg.CartridgeTemplateId.Value, ref added);
+                    ids.Add(cfg.StickAmmoTemplateId.Value);
+                    ids.Add(cfg.CartridgeTemplateId.Value);
                 }
-                if (added > 0 && BtrDrivablePlugin.Log != null)
-                    BtrDrivablePlugin.Log.LogInfo($"[Btr] Use Items Anywhere: registered {added} BTR signal id(s) as flares (pockets special slot binding allowed)");
+
+                int added = 0;
+                if (setObj is HashSet<string> strSet)
+                {
+                    // Use Items Anywhere 3.x: static readonly HashSet<string> FlareIds
+                    foreach (var id in ids)
+                        if (!string.IsNullOrEmpty(id) && id.Length == 24 && strSet.Add(id)) added++;
+                }
+                else if (setObj is HashSet<MongoID> mongoSet)
+                {
+                    // Use Items Anywhere 2.x: HashSet<MongoID>
+                    foreach (var id in ids)
+                    {
+                        if (string.IsNullOrEmpty(id) || id.Length != 24) continue;
+                        try { if (mongoSet.Add(new MongoID(id))) added++; } catch { }
+                    }
+                }
+                else
+                {
+                    var t = setObj.GetType();
+                    var mStr = t.GetMethod("Add", new[] { typeof(string) });
+                    var mMongo = t.GetMethod("Add", new[] { typeof(MongoID) });
+                    foreach (var id in ids)
+                    {
+                        if (string.IsNullOrEmpty(id) || id.Length != 24) continue;
+                        try
+                        {
+                            bool r = false;
+                            if (mStr != null) r = (bool)mStr.Invoke(setObj, new object[] { id });
+                            else if (mMongo != null) r = (bool)mMongo.Invoke(setObj, new object[] { new MongoID(id) });
+                            if (r) added++;
+                        }
+                        catch { }
+                    }
+                }
+                if (BtrDrivablePlugin.Log != null)
+                    BtrDrivablePlugin.Log.LogInfo($"[Btr] Use Items Anywhere: FlareIds type={setObj.GetType().FullName}, registered {added} BTR signal id(s) as flares (pockets special slot binding allowed)");
                 return true;
             }
             catch (Exception e)
@@ -137,12 +213,6 @@ namespace BtrDrivable
             }
         }
 
-        private static void AddFlareId(HashSet<MongoID> set, string id, ref int added)
-        {
-            if (string.IsNullOrEmpty(id) || id.Length != 24) return;
-            try { if (set.Add(new MongoID(id))) added++; } catch { }
-        }
-
         private void HandleFlare(Vector3 flarePos)
         {
             var cfg = BtrDrivablePlugin.Cfg;
@@ -150,7 +220,7 @@ namespace BtrDrivable
             float now = Time.time;
             if (_summonedThisRaid)
             {
-                if (now - _lastFlareAcceptedTime < 4f) return;
+                if (now - _lastFlareAcceptedTime < 10f) return;
                 if (now - _lastRejectNoticeTime < 4f) return;
                 _lastRejectNoticeTime = now;
                 Log("BTR flare rejected: the one allowed BTR delivery for this raid was already requested");
@@ -517,7 +587,13 @@ namespace BtrDrivable
                     return;
                 }
 
-                var visual = Instantiate(prefab);
+                GameObject visual = null;
+                if (_prebuiltVisual != null)
+                {
+                    visual = _prebuiltVisual;
+                    _prebuiltVisual = null;
+                }
+                if (visual == null) visual = Instantiate(prefab);
                 visual.name = "BtrDrivable_DropVisual";
                 visual.SetActive(false);
 
@@ -956,6 +1032,50 @@ namespace BtrDrivable
             }
             catch (Exception e) { BtrDrivablePlugin.LogOnce("flare-intercept", e); }
             return true;
+        }
+    }
+
+    [HarmonyLib.HarmonyPatch(typeof(Player.FirearmController), "LaunchFlareGunShot")]
+    internal static class BtrFlareLaunchGunShotPatch
+    {
+        [HarmonyLib.HarmonyPrefix]
+        private static void Prefix(Ammo flareItem)
+        {
+            try
+            {
+                Vector3 pos = Vector3.zero;
+                try
+                {
+                    var w = Singleton<GameWorld>.Instance;
+                    var pl = w != null ? w.MainPlayer : null;
+                    if (pl != null) pos = pl.Position;
+                }
+                catch { }
+                BtrSummonController.OnLocalFlareShot(flareItem, pos);
+            }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("flare-launchgunshot", e); }
+        }
+    }
+
+    [HarmonyLib.HarmonyPatch(typeof(Player.FirearmController), "InitiateFlare")]
+    internal static class BtrFlareInitiatePatch
+    {
+        [HarmonyLib.HarmonyPrefix]
+        private static void Prefix(Ammo flareItem, Vector3 shotPosition)
+        {
+            try { BtrSummonController.OnLocalFlareShot(flareItem, shotPosition); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("flare-initiate", e); }
+        }
+    }
+
+    [HarmonyLib.HarmonyPatch(typeof(ClientFirearmController), "CreateFlareShot")]
+    internal static class BtrFlareCreateShotPatch
+    {
+        [HarmonyLib.HarmonyPrefix]
+        private static void Prefix(Ammo ammo, Vector3 shotPosition)
+        {
+            try { BtrSummonController.OnLocalFlareShot(ammo, shotPosition); }
+            catch (Exception e) { BtrDrivablePlugin.LogOnce("flare-createshot", e); }
         }
     }
 

@@ -4,7 +4,7 @@
 
 **能开、能打的 BTR-82A，自带空投系统和两个 Prapor 任务。**
 
-BTR Drivable（v1.2.0）为 SPT 5.0 加入一台可驾驶、可开火的 BTR-82A。完成简短的 Prapor 任务线解锁信号物品，呼叫伊尔-76 空投，然后驾驶它行驶、开火并探索。
+BTR Drivable（v1.2.1）为 SPT 5.0 加入一台可驾驶、可开火的 BTR-82A。完成简短的 Prapor 任务线解锁信号物品，呼叫伊尔-76 空投，然后驾驶它行驶、开火并探索。
 
 **特性**
 - **可驾驶 BTR-82A** — 8 轮独立悬挂、爬坡、碰撞与落地物理；`F` 上下车。
@@ -28,7 +28,7 @@ WASD 驾驶 · 鼠标控制视角与炮塔 · `1` 主炮 · `2` 机枪 · 左键
 **任务**
 - **铁皮罐头 - 1** — 需要等级 ≥14，并完成 Peacekeeper 的「无中生有 - 储备站」（Revision - Reserve）。上交战局中找到的坦克电池、军用电路板、Iridium 军用热成像模块和军用转速计各 2 个。
 - **铁皮罐头 - 2** — 需要先完成铁皮罐头 - 1，且等级 ≥14。上交 10 发战局中找到的 OFZ 30x165mm 炮弹和 500 发任意 7.62x54R 子弹（子弹不要求战局中找到）。
-- 完成 **铁皮罐头 - 2** 后解锁 Prapor 的信号棒兑换和信号弹购买。
+- 完成 **铁皮罐头 - 2** 后解锁 Prapor 的信号棒（200,000 卢布）与信号弹购买。
 
 **注意事项**
 - 请在开阔且远离地图边界的位置发射信号；每局只能呼叫一次空投。
@@ -43,7 +43,7 @@ WASD 驾驶 · 鼠标控制视角与炮塔 · `1` 主炮 · `2` 机枪 · 左键
 
 **A drivable, shootable BTR-82A — with its own airdrop and two Prapor quests.**
 
-BTR Drivable (v1.2.0) adds a usable BTR-82A to SPT 5.0. Unlock its signal items through a short Prapor quest line, call in an Il-76 airdrop, then drive, shoot and explore.
+BTR Drivable (v1.2.1) adds a usable BTR-82A to SPT 5.0. Unlock its signal items through a short Prapor quest line, call in an Il-76 airdrop, then drive, shoot and explore.
 
 **Features**
 - **Drivable BTR-82A** — 8-wheel suspension, slope climbing, crash and landing physics; `F` to enter/exit.
@@ -67,7 +67,7 @@ WASD drive · Mouse look/turret · `1` main gun · `2` machine gun · LMB fire �
 **Quests**
 - **Tin Can - 1** — requires level 14+ and Peacekeeper's "Revision - Reserve". Hand over found-in-raid tank battery, military circuit board, Iridium thermal vision module and military gyrotachometer (2 each).
 - **Tin Can - 2** — requires Tin Can - 1 and level 14+. Hand over 10 found-in-raid OFZ 30x165mm shells and 500 rounds of any 7.62x54R ammo (no FIR requirement).
-- Completing **Tin Can - 2** unlocks Prapor's signal stick barter and signal cartridge purchase.
+- Completing **Tin Can - 2** unlocks Prapor's signal stick (200,000 roubles) and signal cartridge purchases.
 
 **Notes**
 - Fire the signal in an open area away from the map boundary; one airdrop per raid.

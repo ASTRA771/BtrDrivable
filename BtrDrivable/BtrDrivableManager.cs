@@ -14,6 +14,7 @@ namespace BtrDrivable
 
         private DrivableBtr _vehicle;
         private bool _loggedActive;
+        private bool _preloadStarted;
         private float _uiaTimer = 1f;
         private bool _uiaRegistered;
 
@@ -42,6 +43,7 @@ namespace BtrDrivable
             {
                 if (_vehicle != null) ReleaseVehicle();
                 _loggedActive = false;
+                _preloadStarted = false;
                 return;
             }
 
@@ -51,6 +53,61 @@ namespace BtrDrivable
                 var world = Singleton<GameWorld>.Instance;
                 BtrDrivablePlugin.Log.LogInfo($"[Btr] manager active in raid (location={world.LocationId})");
             }
+
+            if (!_preloadStarted)
+            {
+                _preloadStarted = true;
+                try { StartCoroutine(PreloadVehicleRoutine()); } catch { }
+            }
+        }
+
+        // Raid-start preload: instantiate and fully set up the BTR while the raid loads, keep it inactive,
+        // and simply redeploy it when the airdrop lands (no Instantiate / Setup hitch on the landing frame).
+        private System.Collections.IEnumerator PreloadVehicleRoutine()
+        {
+            var log = BtrDrivablePlugin.Log;
+            float waited = 0f;
+            while (waited < 30f)
+            {
+                waited += Time.unscaledDeltaTime;
+                GameWorld w = null;
+                try { w = Singleton<GameWorld>.Instance; } catch { }
+                if (w != null && w.MainPlayer != null) break;
+                yield return null;
+            }
+            for (int i = 0; i < 30; i++) yield return null;
+            if (!Singleton<GameWorld>.Instantiated || _vehicle != null) yield break;
+            DrivableBtr db = null;
+            try { db = CreatePreloadedVehicle(); }
+            catch (Exception e) { if (log != null) log.LogWarning("[Btr] preload failed: " + e.Message); }
+            if (db == null) yield break;
+            _vehicle = db;
+            log.LogInfo("[Btr] BTR preloaded at raid start");
+            float t = 0f;
+            while (t < 2.0f && db != null && !db.DeferredInitDone) { t += Time.unscaledDeltaTime; yield return null; }
+            if (db != null && db.IsPreloaded && db.gameObject != null)
+            {
+                db.gameObject.SetActive(false);
+                log.LogInfo("[Btr] preloaded BTR parked (inactive) until airdrop");
+            }
+            try { BtrSummonController.PrebuildDropVisual(); } catch { }
+        }
+
+        private DrivableBtr CreatePreloadedVehicle()
+        {
+            var cfg = BtrDrivablePlugin.Cfg;
+            if (cfg == null) return null;
+            string skin = cfg.Skin.Value;
+            var prefab = LoadPrefab(ref skin);
+            if (prefab == null) return null;
+            var go = Instantiate(prefab, new Vector3(0f, -2000f, 0f), Quaternion.identity);
+            go.name = "DrivableBTR_Preload";
+            var view = go.GetComponent<BTRView>();
+            if (view == null) { Destroy(go); return null; }
+            var db = go.AddComponent<DrivableBtr>();
+            db.Setup(view, cfg);
+            db.MarkPreloaded();
+            return db;
         }
 
         internal bool SpawnAt(Vector3 pos, float yawDegrees, string source)
@@ -58,6 +115,16 @@ namespace BtrDrivable
             var cfg = BtrDrivablePlugin.Cfg;
             var log = BtrDrivablePlugin.Log;
             if (cfg == null) return false;
+
+            if (_vehicle != null && _vehicle.IsPreloaded)
+            {
+                if (TryGround(pos, out float pgy)) pos.y = pgy + 0.02f;
+                if (_vehicle.RedeployAt(pos, yawDegrees))
+                {
+                    log.LogInfo($"[Btr] redeployed preloaded BTR at {pos} yaw={yawDegrees:0} via {source}");
+                    return true;
+                }
+            }
 
             string skin = cfg.Skin.Value;
             var prefab = LoadPrefab(ref skin);

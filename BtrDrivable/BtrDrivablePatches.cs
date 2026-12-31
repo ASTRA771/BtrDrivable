@@ -67,6 +67,21 @@ namespace BtrDrivable
                 return;
             }
 
+            // Distance gate: skip the extra interaction raycast while the player is far from the vehicle.
+            try
+            {
+                if ((player.Position - vehicle.transform.position).sqrMagnitude > 2500f)
+                {
+                    if (vehicle.OwnsSide(player.BtrInteractionSide))
+                    {
+                        player.BtrInteractionSide = null;
+                        RaisePossibleInteractionsChanged(player);
+                    }
+                    return;
+                }
+            }
+            catch { }
+
             BTRSide hitSide = null;
             try
             {

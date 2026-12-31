@@ -307,6 +307,17 @@ namespace BtrDrivable
         private static bool _lateHookDiagLogged;
         private static bool _renderStackHookDiagLogged;
         private static int _lastChaseFrame = -1;
+        private bool _chaseCacheValid;
+        private Vector3 _chaseCachePos;
+        private Quaternion _chaseCacheRot;
+        private Transform _chaseCacheCam;
+        private Transform _fovCamTrans;
+        private Camera _fovCamComp;
+        private long _perfT0;
+        private double _perfMsSum;
+        private double _perfMsMax;
+        private int _perfFrames;
+        private float _perfLogAt;
 
         private bool _useLookFallback;
         private bool _mouseAxisBroken;
@@ -418,6 +429,33 @@ namespace BtrDrivable
         private readonly Il2CppStructArray<RaycastHit> _boxHitBuf = new Il2CppStructArray<RaycastHit>(32);
         private readonly Il2CppReferenceArray<Collider> _treeOverlapBuf = new Il2CppReferenceArray<Collider>(128);
         private int _hullMask;
+        private struct TreeCapInfo { public Vector3 center; public float radius; public float minY; public float maxY; }
+        private readonly List<TreeCapInfo> _treeCaps = new List<TreeCapInfo>();
+        private int _treeCacheFrame = -1;
+        private Vector3 _treeCacheRoot;
+        private float _nextRestTerrainAt;
+        private readonly float[] _wheelRimBonus = new float[8];
+        // Tank-track style ground contact: two continuous strips (left / right). Each strip is sampled
+        // along its length and yields one support contact for its front half and one for its rear half.
+        private const int TrackSideSamples = 6;
+        private readonly float[] _trackSideX = new float[2];
+        private readonly float[] _trackMinZ = new float[2];
+        private readonly float[] _trackMaxZ = new float[2];
+        private readonly Vector3[] _trackLocal = new Vector3[4];
+        private readonly bool[] _trackHit = new bool[4];
+        private readonly float[] _trackGroundY = new float[4];
+        private readonly float[] _trackCompPrev = new float[4];
+        private readonly bool[] _trackHadContact = new bool[4];
+        private bool _trackInit;
+        private int _nearCacheFrame = -1;
+        private bool _nearCacheAny;
+        private long _perfDrvTicks;
+        private long _perfTerrTicks;
+        private long _perfBlockTicks;
+        private long _perfCamTicks;
+        internal bool IsPreloaded;
+        private bool _deferredInitDone;
+        internal bool DeferredInitDone => _deferredInitDone;
 
 
         private IHealthController _protectedHc;
@@ -582,7 +620,6 @@ namespace BtrDrivable
             if (IsGameNight()) SetLightsEnabled(true);
             CreateHorn();
             CreateWeaponEffects();
-            CreateTracers();
 
             _yaw = transform.eulerAngles.y;
             _yawRate = 0f;
@@ -607,8 +644,77 @@ namespace BtrDrivable
             BuildWheelAnchors();
             SnapChassisToGround();
 
-            PreloadDamageAssets();
+            // Heavy asset loads (tracer pool, embedded textures, audio clips, rocket explosion bundle)
+            // are spread over several frames so the spawn / landing frame does not hitch.
+            try { StartCoroutine(DeferredSpawnInitRoutine()); } catch { PreloadDamageAssets(); }
             Log($"setup done: wheels={AllWheels().Count} anchors={_wheelCount} mountY={_wheelMountY:0.###} seat=({_seatOffset.x:0.##},{_seatOffset.y:0.##},{_seatOffset.z:0.##})");
+        }
+
+        private IEnumerator DeferredSpawnInitRoutine()
+        {
+            yield return null;
+            try { if (_mgTracers.Count == 0 && _agsTracers.Count == 0) CreateTracers(); } catch { }
+            yield return null;
+            try { if (_fireballTexCache == null) _fireballTexCache = LoadEmbeddedTexture("fireball.png"); } catch { }
+            yield return null;
+            try { if (_fireSmokeTexCache == null) _fireSmokeTexCache = LoadEmbeddedTexture("fire_smoke.png"); } catch { }
+            yield return null;
+            try { if (_burningLoopClipCache == null) _burningLoopClipCache = LoadOriginalClip("burning_loop.wav"); } catch { }
+            yield return null;
+            try { if (_repairClipCache == null) _repairClipCache = LoadOriginalClip("repair_loop.wav"); } catch { }
+            yield return null;
+            try { EnsureRocketExplosionSettings(); } catch { }
+            yield return null;
+            try { EnsureWeapons(); } catch { }
+            _deferredInitDone = true;
+        }
+
+        internal void MarkPreloaded() { IsPreloaded = true; }
+
+        // Reuse the vehicle that was preloaded at raid start: move it to the drop position, reset motion state
+        // and activate it. Avoids the Instantiate + Setup hitch on the landing frame.
+        internal bool RedeployAt(Vector3 pos, float yawDegrees)
+        {
+            try
+            {
+                IsPreloaded = false;
+                gameObject.SetActive(true);
+                transform.position = pos;
+                transform.rotation = Quaternion.Euler(0f, yawDegrees, 0f);
+                _mode = BtrMode.Parked;
+                _yaw = yawDegrees;
+                _yawRate = 0f;
+                _speed = 0f;
+                _steerAngle = 0f;
+                _suspVelY = 0f; _suspPitchVel = 0f; _suspRollVel = 0f;
+                _suspPitch = 0f; _suspRoll = 0f;
+                _suspPhysicsInit = false;
+                _airborne = false;
+                _impactShake = 0f;
+                _lastWheelPos = transform.position;
+                _camYaw = yawDegrees;
+                _camPitch = _cfg != null ? _cfg.CameraPitch.Value : 8f;
+                _camPosInit = false;
+                _aiming = false;
+                _scopeViewActive = false;
+                _scopeFade = 0f;
+                _zoom = DefaultAimZoom;
+                _destroyed = false;
+                _destroyedAtTime = -1f;
+                _destroyedExplosionTriggered = false;
+                _destroyedExplosionAtTime = -1f;
+                _health = MaxVehicleHealth;
+                _fuel = MaxFuelLiters;
+                _mgAmmo = Mathf.Max(0, _cfg != null ? _cfg.MgAmmoLimit.Value : 500);
+                _agsAmmo = Mathf.Max(0, _cfg != null ? _cfg.AgsAmmoLimit.Value : 50);
+                _soundRunning = false;
+                for (int i = 0; i < 4; i++) { _trackHadContact[i] = false; _trackHit[i] = false; _trackCompPrev[i] = 0f; }
+                for (int i = 0; i < 8; i++) { _wheelHadContact[i] = false; _wheelCompPrev[i] = 0f; }
+                if (_view != null) _view.BtrState = EBtrState.Stop;
+                SnapChassisToGround();
+                return true;
+            }
+            catch (Exception e) { LogOnce("redeploy", e); return false; }
         }
 
         private void PreloadDamageAssets()
@@ -717,6 +823,7 @@ namespace BtrDrivable
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
             if (dt > 0.05f) dt = 0.05f;
+            _perfT0 = System.Diagnostics.Stopwatch.GetTimestamp();
 
             CheckPlayerState();
             if (_hornCooldown > 0f) _hornCooldown -= dt;
@@ -784,15 +891,45 @@ namespace BtrDrivable
             }
 
             UpdateScopeTransition(dt);
-            UpdateDriving(dt, throttle, steer, handbrake, occupied);
+            bool parkedRest = !occupied && _mode == BtrMode.Parked && Mathf.Abs(_speed) < 0.01f && _suspPhysicsInit;
+            if (!parkedRest || Time.time >= _nextRestTerrainAt)
+            {
+                if (parkedRest) _nextRestTerrainAt = Time.time + 0.1f;
+                long drvT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                UpdateDriving(dt, throttle, steer, handbrake, occupied);
+                _perfDrvTicks += System.Diagnostics.Stopwatch.GetTimestamp() - drvT0;
+            }
             UpdateVehicleSystems(dt, occupied, throttle);
             UpdateWheels();
             UpdatePitCompanions(dt);
             UpdatePedestrianHits();
             UpdateTracers(dt);
             UpdateAudioState(throttle, occupied);
-            if (occupied) ApplyChaseCameraHook("update");
+            if (occupied)
+            {
+                long camT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                ApplyChaseCameraHook("update");
+                _perfCamTicks += System.Diagnostics.Stopwatch.GetTimestamp() - camT0;
+            }
             if (occupied && _scopeViewActive && _visionMode == 2) KeepThermalFullscreen();
+            if (_perfT0 != 0L)
+            {
+                double perfElapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - _perfT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                _perfT0 = 0L;
+                _perfMsSum += perfElapsed;
+                if (perfElapsed > _perfMsMax) _perfMsMax = perfElapsed;
+                _perfFrames++;
+                if (Time.unscaledTime >= _perfLogAt)
+                {
+                    _perfLogAt = Time.unscaledTime + 10f;
+                    if (_perfFrames > 0)
+                    {
+                        Log($"perf: Update avg={(_perfMsSum / _perfFrames):0.00}ms max={_perfMsMax:0.00}ms over {_perfFrames} frames (occupied={occupied}, speed={_speed:0.0}, parkedRest={parkedRest}) | drv={(_perfDrvTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _perfFrames):0.00} terr={(_perfTerrTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _perfFrames):0.00} block={(_perfBlockTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _perfFrames):0.00} cam={(_perfCamTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _perfFrames):0.00}ms");
+                        _perfMsSum = 0.0; _perfMsMax = 0.0; _perfFrames = 0;
+                        _perfDrvTicks = 0L; _perfTerrTicks = 0L; _perfBlockTicks = 0L; _perfCamTicks = 0L;
+                    }
+                }
+            }
         }
 
         private static EmptyEffectController GetEmptyEffects(ICameraManager cm)
@@ -1036,10 +1173,12 @@ namespace BtrDrivable
             if (steerInertia <= 0.001f) _yawRate = desiredYawRate;
             else _yawRate = Mathf.Lerp(_yawRate, desiredYawRate, 1f - Mathf.Exp(-dt / steerInertia));
             float deltaYaw = _yawRate * dt;
-            if (Mathf.Abs(deltaYaw) > 1e-5f && RotationBlocked(deltaYaw))
+            if (Mathf.Abs(deltaYaw) > 0.03f)
             {
-                deltaYaw = 0f;
-                _yawRate = 0f;
+                long rotT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool rotBlocked = RotationBlocked(deltaYaw);
+                _perfBlockTicks += System.Diagnostics.Stopwatch.GetTimestamp() - rotT0;
+                if (rotBlocked) { deltaYaw = 0f; _yawRate = 0f; }
             }
             _yaw += deltaYaw;
             if (_yaw > 360f) _yaw -= 360f;
@@ -1055,7 +1194,9 @@ namespace BtrDrivable
                 Vector3 dir = step > 0f ? flatFwd : -flatFwd;
                 float dist = Mathf.Abs(step);
                 Quaternion bodyRot = yawRot * Quaternion.Euler(_suspPitch, 0f, _suspRoll);
+                long moveT0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 bool blocked = !TryMoveOrSlide(ref pos, flatFwd, step, bodyRot, out float slideScale);
+                _perfBlockTicks += System.Diagnostics.Stopwatch.GetTimestamp() - moveT0;
                 if (!blocked && slideScale < 0.999f)
                 {
                     _speed *= slideScale;
@@ -1086,7 +1227,9 @@ namespace BtrDrivable
                 }
             }
 
+            long terrT0 = System.Diagnostics.Stopwatch.GetTimestamp();
             UpdateTerrainPhysics(dt, pos, yawRot, out Vector3 susPos, out Quaternion susRot);
+            _perfTerrTicks += System.Diagnostics.Stopwatch.GetTimestamp() - terrT0;
             transform.position = susPos;
             transform.rotation = susRot;
         }
@@ -1168,6 +1311,40 @@ namespace BtrDrivable
                   .Append(",r").Append(_wheelRadius[i].ToString("0.##")).Append(')');
             }
             Log($"wheel anchors ({_suspensionWheelCount}/{_wheelCount} suspension): " + sb);
+            BuildTrackStrips();
+        }
+
+        private void BuildTrackStrips()
+        {
+            _trackInit = true;
+            int leftCount = 0, rightCount = 0;
+            float lx = 0f, rx = 0f;
+            float lMin = float.MaxValue, lMax = float.MinValue, rMin = float.MaxValue, rMax = float.MinValue;
+            for (int i = 0; i < _wheelCount && i < 8; i++)
+            {
+                Vector3 w = _wheelLocal[i];
+                if (w.x < 0f)
+                {
+                    lx += w.x; leftCount++;
+                    if (w.z < lMin) lMin = w.z;
+                    if (w.z > lMax) lMax = w.z;
+                }
+                else
+                {
+                    rx += w.x; rightCount++;
+                    if (w.z < rMin) rMin = w.z;
+                    if (w.z > rMax) rMax = w.z;
+                }
+            }
+            if (leftCount == 0) { lx = -1.33f; lMin = -2.5f; lMax = 2.5f; leftCount = 1; }
+            if (rightCount == 0) { rx = 1.34f; rMin = -2.5f; rMax = 2.5f; rightCount = 1; }
+            _trackSideX[0] = lx / leftCount; _trackSideX[1] = rx / rightCount;
+            // Extend the strip by one wheel radius past the outer wheels so the front / rear track tips count too.
+            const float tip = 0.55f;
+            _trackMinZ[0] = lMin - tip; _trackMaxZ[0] = lMax + tip;
+            _trackMinZ[1] = rMin - tip; _trackMaxZ[1] = rMax + tip;
+            for (int i = 0; i < 4; i++) { _trackHit[i] = false; _trackCompPrev[i] = 0f; _trackHadContact[i] = false; }
+            Log($"track strips: L x={_trackSideX[0]:0.##} z=[{_trackMinZ[0]:0.##},{_trackMaxZ[0]:0.##}], R x={_trackSideX[1]:0.##} z=[{_trackMinZ[1]:0.##},{_trackMaxZ[1]:0.##}], samples={TrackSideSamples}x2");
         }
 
         private void SnapChassisToGround()
@@ -1251,6 +1428,7 @@ namespace BtrDrivable
                 _suspRoll = 0f;
                 _suspPhysicsInit = true;
                 for (int i = 0; i < 8; i++) _wheelHadContact[i] = false;
+                for (int i = 0; i < 4; i++) { _trackHadContact[i] = false; _trackHit[i] = false; _trackCompPrev[i] = 0f; }
             }
 
             if (_wheelCount <= 0)
@@ -1259,8 +1437,10 @@ namespace BtrDrivable
                 newRot = yawRot * Quaternion.Euler(_suspPitch, 0f, _suspRoll);
                 return;
             }
+            if (!_trackInit) BuildTrackStrips();
 
-            int activeWheelCount = Mathf.Max(1, _suspensionWheelCount);
+            const int contactCount = 4;
+            int activeWheelCount = contactCount;
             float springTime = Mathf.Clamp(_cfg.SuspensionSpringTime.Value, 0.06f, 0.5f);
             float omega = 1.5f / springTime;
             const float mass = 2.8f;
@@ -1284,43 +1464,65 @@ namespace BtrDrivable
             bool anyGround = false;
             float prevVy = _suspVelY;
 
-            for (int i = 0; i < _wheelCount; i++)
+            // Track strips: per side, sample the strip along its length; the front half and the rear half
+            // each keep only their highest support point (the track rides on top of whatever it spans).
+            for (int side = 0; side < 2; side++)
             {
-                if (!_suspensionWheel[i])
+                float sx = _trackSideX[side];
+                float z0 = _trackMinZ[side], z1 = _trackMaxZ[side];
+                float midZ = (z0 + z1) * 0.5f;
+                float fBestY = float.NegativeInfinity, rBestY = float.NegativeInfinity;
+                bool fHit = false, rHit = false;
+                for (int si = 0; si < TrackSideSamples; si++)
                 {
-                    _wheelHit[i] = false;
-                    _wheelHadContact[i] = false;
-                    continue;
+                    float lz = Mathf.Lerp(z0, z1, si / (float)(TrackSideSamples - 1));
+                    Vector3 anchorWorld = basePos + curRot * new Vector3(sx, 0f, lz);
+                    Vector3 origin = new Vector3(anchorWorld.x, anchorWorld.y + _wheelMountY + 1.5f, anchorWorld.z);
+                    if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit stripHit, false, true)) continue;
+                    if (lz >= midZ)
+                    {
+                        if (!fHit || stripHit.point.y > fBestY) { fBestY = stripHit.point.y; fHit = true; }
+                    }
+                    else
+                    {
+                        if (!rHit || stripHit.point.y > rBestY) { rBestY = stripHit.point.y; rHit = true; }
+                    }
                 }
-                Vector3 local = _wheelLocal[i];
-                Vector3 anchorWorld = basePos + curRot * new Vector3(local.x, 0f, local.z);
-                Vector3 mountWorld = anchorWorld + curRot * (Vector3.up * _wheelMountY);
-                float wRadius = _wheelRadius[i] > 0.05f ? _wheelRadius[i] : 0.5f;
-                if (!WheelGroundCast(anchorWorld, mountWorld.y + 1.5f, localForward, wRadius, out float groundY))
-                {
-                    _wheelHit[i] = false;
-                    _wheelHadContact[i] = false;
-                    continue;
-                }
+                int fi = side * 2, ri = side * 2 + 1;
+                // Symmetric contact arms inside each half so equal ground yields equal forces (no pitch bias).
+                float fContactZ = (midZ + z1) * 0.5f;
+                float rContactZ = (z0 + midZ) * 0.5f;
+                _trackHit[fi] = fHit; _trackHit[ri] = rHit;
+                if (fHit) { _trackGroundY[fi] = fBestY; _trackLocal[fi] = new Vector3(sx, 0f, fContactZ); }
+                if (rHit) { _trackGroundY[ri] = rBestY; _trackLocal[ri] = new Vector3(sx, 0f, rContactZ); }
+            }
 
-                _wheelHit[i] = true;
+            for (int i = 0; i < contactCount; i++)
+            {
+                if (!_trackHit[i])
+                {
+                    _trackHadContact[i] = false;
+                    continue;
+                }
+                Vector3 local = _trackLocal[i];
+                Vector3 mountWorld = basePos + curRot * new Vector3(local.x, _wheelMountY, local.z);
+                float groundY = _trackGroundY[i];
                 anyGround = true;
-                _wheelGroundY[i] = groundY;
                 float d = mountWorld.y - groundY;
                 if (d > restDist + 0.05f)
                 {
-                    _wheelHadContact[i] = false;
+                    _trackHadContact[i] = false;
                     continue;
                 }
 
                 float comp = Mathf.Clamp(restDist - d, 0f, maxCompression);
                 float compRate = 0f;
-                if (_wheelHadContact[i])
+                if (_trackHadContact[i])
                 {
-                    compRate = Mathf.Clamp((comp - _wheelCompPrev[i]) / dt, -5f, 5f);
+                    compRate = Mathf.Clamp((comp - _trackCompPrev[i]) / dt, -5f, 5f);
                 }
-                _wheelCompPrev[i] = comp;
-                _wheelHadContact[i] = true;
+                _trackCompPrev[i] = comp;
+                _trackHadContact[i] = true;
                 contacts++;
 
                 float force = k * comp + c * compRate;
@@ -1359,12 +1561,12 @@ namespace BtrDrivable
                 Quaternion checkRot = yawRot * Quaternion.Euler(_suspPitch, 0f, _suspRoll);
                 float hardMinDist = Mathf.Max(0.02f, _wheelMountY + GroundOffset - 0.55f);
                 float maxLift = 0f;
-                for (int i = 0; i < _wheelCount; i++)
+                for (int i = 0; i < contactCount; i++)
                 {
-                    if (!_wheelHit[i]) continue;
-                    Vector3 local = _wheelLocal[i];
+                    if (!_trackHit[i]) continue;
+                    Vector3 local = _trackLocal[i];
                     Vector3 mountNew = new Vector3(basePos.x, newY, basePos.z) + checkRot * new Vector3(local.x, _wheelMountY, local.z);
-                    float dNew = mountNew.y - _wheelGroundY[i];
+                    float dNew = mountNew.y - _trackGroundY[i];
                     if (dNew < hardMinDist) maxLift = Mathf.Max(maxLift, hardMinDist - dNew);
                 }
                 if (maxLift > 0f)
@@ -1502,22 +1704,42 @@ namespace BtrDrivable
             {
                 Vector3 center = rootPos + bodyRot * new Vector3(0f, HullCenterY, HullCenterZ);
                 float queryRadius = HullHalfLength + HullCornerRadius + 3f;
-                int count = Physics.OverlapSphereNonAlloc(center, queryRadius, _treeOverlapBuf, GetHullMask(), QueryTriggerInteraction.Ignore);
-                if (count <= 0) return bestGap;
+                int frame = Time.frameCount;
+                if (frame != _treeCacheFrame || (rootPos - _treeCacheRoot).sqrMagnitude > 0.25f)
+                {
+                    _treeCacheFrame = frame;
+                    _treeCacheRoot = rootPos;
+                    _treeCaps.Clear();
+                    int count = Physics.OverlapSphereNonAlloc(center, queryRadius, _treeOverlapBuf, GetHullMask(), QueryTriggerInteraction.Ignore);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var col = _treeOverlapBuf[i];
+                        if (col == null) continue;
+                        var cap = AsCapsuleCollider(col);
+                        if (cap == null) continue;
+                        if (col.transform.IsChildOf(transform) || !IsTreeCapsule(col)) continue;
+                        Bounds cb = col.bounds;
+                        float scl = Mathf.Max(Mathf.Abs(col.transform.lossyScale.x), Mathf.Abs(col.transform.lossyScale.z));
+                        float rawR = cap.radius * Mathf.Max(scl, 0.0001f);
+                        _treeCaps.Add(new TreeCapInfo
+                        {
+                            center = new Vector3(cb.center.x, 0f, cb.center.z),
+                            radius = Mathf.Clamp(rawR * TreeCapsuleRadiusScale, 0.15f, 0.50f),
+                            minY = cb.min.y,
+                            maxY = cb.max.y
+                        });
+                    }
+                }
+                if (_treeCaps.Count == 0) return bestGap;
                 Quaternion invRot = Quaternion.Inverse(bodyRot);
                 float rootY = rootPos.y;
-                for (int i = 0; i < count; i++)
+                for (int i = 0; i < _treeCaps.Count; i++)
                 {
-                    var col = _treeOverlapBuf[i];
-                    if (col == null) continue;
-                    var cap = AsCapsuleCollider(col);
-                    if (cap == null) continue;
-                    if (col.transform.IsChildOf(transform) || !IsTreeCapsule(col)) continue;
-                    Bounds b = col.bounds;
-                    float scl = Mathf.Max(Mathf.Abs(col.transform.lossyScale.x), Mathf.Abs(col.transform.lossyScale.z));
-                    float rawR = cap.radius * Mathf.Max(scl, 0.0001f);
-                    float effR = Mathf.Clamp(rawR * TreeCapsuleRadiusScale, 0.15f, 0.50f);
-                    Vector3 local = invRot * (new Vector3(b.center.x, rootY, b.center.z) - rootPos);
+                    var tc = _treeCaps[i];
+                    float effR = tc.radius;
+                    float colMinY = tc.minY;
+                    float colMaxY = tc.maxY;
+                    Vector3 local = invRot * (new Vector3(tc.center.x, rootY, tc.center.z) - rootPos);
                     float x = local.x;
                     float z = local.z;
                     // Three height bands: lower/tapered front, mid full hull, narrower roof band.
@@ -1539,7 +1761,7 @@ namespace BtrDrivable
                             bandMinY = HullMidTopY; bandMaxY = HullTopY;
                             halfW = HullTopHalfWidth; frontZ = HullCenterZ + HullTopHalfLength; rearZ = HullCenterZ - HullTopHalfLength; radius = HullTopCornerRadius;
                         }
-                        if (b.max.y < rootY + bandMinY || b.min.y > rootY + bandMaxY) continue;
+                        if (colMaxY < rootY + bandMinY || colMinY > rootY + bandMaxY) continue;
                         float sdf = RoundedRectSignedDistance(x, z, frontZ, rearZ, halfW, radius);
                         float gap = sdf - effR;
                         if (gap >= bestGap) continue;
@@ -1583,6 +1805,34 @@ namespace BtrDrivable
             return bestGap;
         }
 
+        // Frame-cached broad phase: is there anything at all inside the hull volume inflated by ~1.2 m?
+        // Shared by the movement (BoxBlocked) and rotation (RotationBlocked) checks.
+        private bool AnyObstacleNear(Vector3 rootPos, Quaternion bodyRot)
+        {
+            int frame = Time.frameCount;
+            if (frame == _nearCacheFrame) return _nearCacheAny;
+            _nearCacheFrame = frame;
+            bool any = false;
+            try
+            {
+                float bBottom = HullBottomY + 0.30f;
+                Vector3 bc = rootPos + bodyRot * new Vector3(0f, (bBottom + HullTopY) * 0.5f, HullCenterZ);
+                float bh = Mathf.Max(0.1f, (HullTopY - bBottom) * 0.5f);
+                Vector3 be = new Vector3(HullHalfWidth + 1.25f, bh, HullHalfLength + 1.25f);
+                int n = Physics.OverlapBoxNonAlloc(bc, be, _treeOverlapBuf, bodyRot, GetHullMask(), QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < n; i++)
+                {
+                    var c = _treeOverlapBuf[i];
+                    if (c == null || c.transform.IsChildOf(transform)) continue;
+                    any = true;
+                    break;
+                }
+            }
+            catch { any = true; }
+            _nearCacheAny = any;
+            return any;
+        }
+
         private bool TreeCapsuleBlocked(Vector3 rootPos, Quaternion bodyRot, Vector3 dir, float dist, out RaycastHit hit)
         {
             hit = default;
@@ -1615,6 +1865,9 @@ namespace BtrDrivable
             bool any = false;
             float castDist = dist + 0.06f;
             int mask = GetHullMask();
+
+            // Broad phase: nothing inside the hull volume inflated by a margin (frame-cached) -> skip the cast set.
+            if (!AnyObstacleNear(rootPos, bodyRot)) return false;
 
             // Real tree trunks: block against a shrunken, visual-sized capsule instead of the oversized terrain proxy.
             if (TreeCapsuleBlocked(rootPos, bodyRot, dir, dist, out RaycastHit treeHit))
@@ -1801,12 +2054,13 @@ namespace BtrDrivable
             Quaternion yawStep = Quaternion.Euler(0f, deltaYaw, 0f);
             Vector3 pivot = transform.position;
             Quaternion rot = transform.rotation;
+            if (!AnyObstacleNear(pivot, rot)) return false;
             const float probeRadius = 0.16f;
             for (int hi = 0; hi < HullRotationProbes.Length; hi++)
             {
                 HullProbeRing ring = HullRotationProbes[hi];
                 float h = ring.height;
-                for (int pi = 0; pi < ring.points.Length; pi++)
+                for (int pi = (Time.frameCount & 1); pi < ring.points.Length; pi += 2)
                 {
                     Vector2 pt = ring.points[pi];
                     Vector3 oldW = pivot + rot * new Vector3(pt.x, h, pt.y);
@@ -1870,20 +2124,30 @@ namespace BtrDrivable
 
         // Full-circle wheel ground detection: samples the wheel circle (projected onto the ground plane) at the
         // centre and along the circular rim (±0.5r, ±r) and returns the highest ground under the wheel.
-        private bool WheelGroundCast(Vector3 center, float topY, Vector3 forward, float radius, out float groundY)
+        private bool WheelGroundCast(Vector3 center, float topY, Vector3 forward, float radius, out float groundY, int wheelIndex = -1, bool fullSample = true)
         {
             groundY = 0f;
-            float bestY = float.MinValue;
-            bool any = false;
-            for (int k = 0; k < WheelCircleOffsets.Length; k++)
+            bool anyCenter = RaycastWorld(new Vector3(center.x, topY, center.z), Vector3.down, 12f, out RaycastHit centerHit, false, true);
+            if (fullSample || wheelIndex < 0)
             {
-                Vector3 p = center + forward * (WheelCircleOffsets[k] * radius);
-                Vector3 origin = new Vector3(p.x, topY, p.z);
-                if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit, false, true)) continue;
-                if (!any || hit.point.y > bestY) { bestY = hit.point.y; any = true; }
+                float bestY = anyCenter ? centerHit.point.y : float.MinValue;
+                bool any = anyCenter;
+                for (int k = 1; k < WheelCircleOffsets.Length; k++)
+                {
+                    Vector3 p = center + forward * (WheelCircleOffsets[k] * radius);
+                    Vector3 origin = new Vector3(p.x, topY, p.z);
+                    if (!RaycastWorld(origin, Vector3.down, 12f, out RaycastHit hit, false, true)) continue;
+                    if (!any || hit.point.y > bestY) { bestY = hit.point.y; any = true; }
+                }
+                if (wheelIndex >= 0 && wheelIndex < _wheelRimBonus.Length)
+                    _wheelRimBonus[wheelIndex] = (any && anyCenter) ? Mathf.Max(0f, bestY - centerHit.point.y) : 0f;
+                groundY = bestY;
+                return any;
             }
-            groundY = bestY;
-            return any;
+            if (!anyCenter) return false;
+            float bonus = (wheelIndex >= 0 && wheelIndex < _wheelRimBonus.Length) ? _wheelRimBonus[wheelIndex] : 0f;
+            groundY = centerHit.point.y + bonus;
+            return true;
         }
 
         private void UpdateWheels()
@@ -5895,7 +6159,16 @@ namespace BtrDrivable
             if (dt <= 0f) dt = Time.deltaTime;
             if (dt <= 0f) dt = 0.016f;
             int chaseFrame = Time.frameCount;
-            if (chaseFrame == _lastChaseFrame) dt = 0.0001f;
+            if (chaseFrame == _lastChaseFrame)
+            {
+                // Several hooks call this in the same frame; reuse the result computed once per frame.
+                if (_chaseCacheValid && ReferenceEquals(_chaseCacheCam, cam))
+                {
+                    cam.SetPositionAndRotation(_chaseCachePos, _chaseCacheRot);
+                    return;
+                }
+                dt = 0.0001f;
+            }
             else _lastChaseFrame = chaseFrame;
             if (!_cameraHookDiagLogged)
             {
@@ -5921,6 +6194,7 @@ namespace BtrDrivable
                     if (lookDir.sqrMagnitude < 0.01f) lookDir = gunFwd;
                     Quaternion scopeRot = Quaternion.LookRotation(lookDir.normalized, scopeUp);
                     cam.SetPositionAndRotation(scopePos, scopeRot);
+                    _chaseCacheValid = true; _chaseCacheCam = cam; _chaseCachePos = scopePos; _chaseCacheRot = scopeRot;
                     UpdateChaseCameraFov(cam, dt);
                     return;
                 }
@@ -5973,12 +6247,23 @@ namespace BtrDrivable
                 finalRot = rot * Quaternion.Euler(ny * _impactShake * 45f, nx * _impactShake * 35f, nz * _impactShake * 25f);
             }
             cam.SetPositionAndRotation(finalPos, finalRot);
+            _chaseCacheValid = true; _chaseCacheCam = cam; _chaseCachePos = finalPos; _chaseCacheRot = finalRot;
             UpdateChaseCameraFov(cam, dt);
         }
 
         private void UpdateChaseCameraFov(Transform cam, float dt)
         {
-            var camComp = cam != null ? cam.GetComponent<Camera>() : null;
+            Camera camComp = null;
+            if (cam != null)
+            {
+                if (ReferenceEquals(_fovCamTrans, cam)) camComp = _fovCamComp;
+                if (camComp == null)
+                {
+                    camComp = cam.GetComponent<Camera>();
+                    _fovCamTrans = cam;
+                    _fovCamComp = camComp;
+                }
+            }
             if (camComp == null) return;
             if (_nativeFov <= 1f) _nativeFov = camComp.fieldOfView > 1f ? camComp.fieldOfView : 60f;
             _baseFov = Mathf.Clamp(_cfg.CameraFov.Value, 35f, 110f);
